@@ -1,0 +1,1036 @@
+/*
+ * The editor page itself: shell layout, document list, toolbar, block tools, source editor, drawer
+ * and toasts. Everything here is prefixed `ed-`; the look of the document being edited (`cd-`)
+ * belongs to document.css, which the exported files use too.
+ *
+ * The print rules hide every piece of editor chrome, so Print / PDF prints the document alone.
+ *
+ * Theme: the same two-palette shape as document.css — the light palette on `:root`, the night one
+ * swapped in by `data-theme="dark"`, or by `data-theme="system"` under a dark OS, both inside
+ * `@media screen` so that printing is always light. The theme control is in the toolbar
+ * (src/editor/theme.ts); `color-scheme` is set once, by document.css, which this page loads too.
+ */
+
+:root {
+  /* Light palette: in force unless one of the two `@media screen` rules below swaps it out. */
+  --ed-bg: #f5f6f8;
+  --ed-surface: #ffffff;
+  --ed-sunken: #fafbfc;
+  --ed-border: #e2e5ea;
+  --ed-border-strong: #cbd1da;
+  --ed-text: #1f2328;
+  --ed-muted: #697280;
+  --ed-accent: #2f6fd0;
+  --ed-accent-soft: #eaf1fc;
+  --ed-accent-strong: #2a62ba;
+  --ed-on-accent: #ffffff;
+  --ed-danger: #a32a2f;
+  --ed-danger-soft: #fdecec;
+  --ed-flash: #fff3c4;
+  --ed-toast-bg: #1f2328;
+  --ed-toast-text: #f7f8f9;
+  /* The fill behind an error toast. Its own property, not --ed-danger: that one is a text colour,
+     and a text colour read as a fill leaves the message on top of it unreadable. */
+  --ed-toast-error-bg: #a32a2f;
+  /* The fill of a layer that floats above the chrome — the export menu, a block's hover tools.
+     Light separates those by shadow; a shadow is invisible on a dark page, so night separates them
+     by value instead, which is why this is a property of its own and not --ed-surface. */
+  --ed-raised: #ffffff;
+  --ed-shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 8px 24px rgba(16, 24, 40, 0.06);
+
+  /* Night palette: the values the two rules below put into the properties above. */
+  --ed-night-bg: #14161a;
+  --ed-night-surface: #1b1e24;
+  --ed-night-sunken: #171a1f;
+  --ed-night-border: #2b3038;
+  --ed-night-border-strong: #3a414b;
+  --ed-night-text: #e3e5e9;
+  --ed-night-muted: #98a0ac;
+  --ed-night-accent: #6aa2ea;
+  --ed-night-accent-soft: #1f2b3d;
+  --ed-night-accent-strong: #84b4f0;
+  --ed-night-on-accent: #0f1115;
+  --ed-night-danger: #f08c8c;
+  --ed-night-danger-soft: #3a2124;
+  --ed-night-flash: #3b3518;
+  --ed-night-toast-bg: #2c3238;
+  --ed-night-toast-text: #f2f4f6;
+  --ed-night-toast-error-bg: #7a2b2e;
+  --ed-night-raised: #2f3540;
+  --ed-night-shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 8px 24px rgba(0, 0, 0, 0.45);
+
+  /* Not a colour: the same in both palettes. */
+  --ed-radius: 10px;
+}
+
+/* Night, chosen in the toolbar. */
+@media screen {
+  :root[data-theme="dark"] {
+    --ed-bg: var(--ed-night-bg);
+    --ed-surface: var(--ed-night-surface);
+    --ed-sunken: var(--ed-night-sunken);
+    --ed-border: var(--ed-night-border);
+    --ed-border-strong: var(--ed-night-border-strong);
+    --ed-text: var(--ed-night-text);
+    --ed-muted: var(--ed-night-muted);
+    --ed-accent: var(--ed-night-accent);
+    --ed-accent-soft: var(--ed-night-accent-soft);
+    --ed-accent-strong: var(--ed-night-accent-strong);
+    --ed-on-accent: var(--ed-night-on-accent);
+    --ed-danger: var(--ed-night-danger);
+    --ed-danger-soft: var(--ed-night-danger-soft);
+    --ed-flash: var(--ed-night-flash);
+    --ed-toast-bg: var(--ed-night-toast-bg);
+    --ed-toast-text: var(--ed-night-toast-text);
+    --ed-toast-error-bg: var(--ed-night-toast-error-bg);
+    --ed-raised: var(--ed-night-raised);
+    --ed-shadow: var(--ed-night-shadow);
+  }
+}
+
+/* Night, because the OS asks for it and the theme control is on System. */
+@media screen and (prefers-color-scheme: dark) {
+  :root[data-theme="system"] {
+    --ed-bg: var(--ed-night-bg);
+    --ed-surface: var(--ed-night-surface);
+    --ed-sunken: var(--ed-night-sunken);
+    --ed-border: var(--ed-night-border);
+    --ed-border-strong: var(--ed-night-border-strong);
+    --ed-text: var(--ed-night-text);
+    --ed-muted: var(--ed-night-muted);
+    --ed-accent: var(--ed-night-accent);
+    --ed-accent-soft: var(--ed-night-accent-soft);
+    --ed-accent-strong: var(--ed-night-accent-strong);
+    --ed-on-accent: var(--ed-night-on-accent);
+    --ed-danger: var(--ed-night-danger);
+    --ed-danger-soft: var(--ed-night-danger-soft);
+    --ed-flash: var(--ed-night-flash);
+    --ed-toast-bg: var(--ed-night-toast-bg);
+    --ed-toast-text: var(--ed-night-toast-text);
+    --ed-toast-error-bg: var(--ed-night-toast-error-bg);
+    --ed-raised: var(--ed-night-raised);
+    --ed-shadow: var(--ed-night-shadow);
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--ed-bg);
+  color: var(--ed-text);
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---------- buttons ---------- */
+
+.ed-button {
+  appearance: none;
+  border: 1px solid var(--ed-border-strong);
+  background: var(--ed-surface);
+  color: var(--ed-text);
+  font: inherit;
+  font-size: 0.875rem;
+  padding: 0.4rem 0.75rem;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ed-button:hover:not(:disabled) {
+  background: var(--ed-accent-soft);
+  border-color: var(--ed-accent);
+}
+
+.ed-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ed-button-primary {
+  background: var(--ed-accent);
+  border-color: var(--ed-accent);
+  color: var(--ed-on-accent);
+}
+
+.ed-button-primary:hover:not(:disabled) {
+  background: var(--ed-accent-strong);
+  border-color: var(--ed-accent-strong);
+  color: var(--ed-on-accent);
+}
+
+.ed-button-small {
+  font-size: 0.8rem;
+  padding: 0.25rem 0.55rem;
+}
+
+/*
+ * The toolbar's theme control. The drop-down list itself is drawn by the browser, which follows the
+ * `color-scheme` document.css sets, so it is dark in night mode without being styled here.
+ */
+.ed-select {
+  border: 1px solid var(--ed-border-strong);
+  background: var(--ed-surface);
+  color: var(--ed-text);
+  font: inherit;
+  font-size: 0.875rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.ed-select:hover {
+  border-color: var(--ed-accent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--ed-accent);
+  outline-offset: 2px;
+}
+
+/* ---------- start / error screen ---------- */
+
+.ed-screen {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem;
+  background: var(--ed-bg);
+  z-index: 20;
+}
+
+.ed-screen-card {
+  max-width: 34rem;
+  background: var(--ed-surface);
+  border: 1px solid var(--ed-border);
+  border-radius: var(--ed-radius);
+  box-shadow: var(--ed-shadow);
+  padding: 2rem 2.25rem;
+}
+
+.ed-screen-heading {
+  margin: 0 0 0.75rem;
+  font-size: 1.25rem;
+}
+
+.ed-screen-message {
+  margin: 0;
+  color: var(--ed-muted);
+  overflow-wrap: anywhere;
+}
+
+.ed-screen-actions {
+  margin-top: 1.25rem;
+  display: flex;
+  gap: 0.5rem;
+}
+
+.ed-screen-actions:empty {
+  display: none;
+}
+
+/* ---------- shell ---------- */
+
+.ed-app {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr) auto;
+  height: 100%;
+}
+
+.ed-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--ed-sunken);
+  border-right: 1px solid var(--ed-border);
+}
+
+.ed-sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.85rem 0.9rem;
+  border-bottom: 1px solid var(--ed-border);
+}
+
+.ed-sidebar-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ed-muted);
+}
+
+.ed-doc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0.4rem;
+  overflow: auto;
+}
+
+.ed-doc-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0.15rem;
+  border-radius: 8px;
+}
+
+.ed-doc-row:hover {
+  background: var(--ed-surface);
+}
+
+.ed-doc-row-active {
+  background: var(--ed-surface);
+  box-shadow: inset 0 0 0 1px var(--ed-border);
+}
+
+.ed-doc-open {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.1rem;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  padding: 0.45rem 0.55rem;
+  cursor: pointer;
+  border-radius: 8px;
+  color: inherit;
+}
+
+.ed-doc-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.9rem;
+}
+
+.ed-doc-row-active .ed-doc-name {
+  font-weight: 600;
+}
+
+.ed-doc-count {
+  font-size: 0.72rem;
+  color: var(--ed-muted);
+}
+
+.ed-doc-delete {
+  flex: 0 0 auto;
+  border: 0;
+  background: none;
+  color: var(--ed-muted);
+  font-size: 1rem;
+  line-height: 1;
+  padding: 0 0.5rem;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.ed-doc-delete:hover:not(:disabled) {
+  color: var(--ed-danger);
+  background: var(--ed-danger-soft);
+}
+
+.ed-doc-delete:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+/* ---------- work area ---------- */
+
+.ed-workarea {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+
+.ed-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.7rem 1rem;
+  background: var(--ed-surface);
+  border-bottom: 1px solid var(--ed-border);
+}
+
+.ed-title-input {
+  flex: 1 1 14rem;
+  min-width: 10rem;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  font: inherit;
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: inherit;
+  padding: 0.35rem 0.5rem;
+}
+
+/* The one colour of the toolbar the browser would otherwise pick itself: its grey follows neither
+   palette, and on the night toolbar it is too dim to read. */
+.ed-title-input::placeholder {
+  color: var(--ed-muted);
+}
+
+.ed-title-input:hover {
+  border-color: var(--ed-border);
+}
+
+.ed-title-input:focus {
+  border-color: var(--ed-accent);
+  background: var(--ed-surface);
+  outline: none;
+}
+
+.ed-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.ed-menu {
+  position: relative;
+}
+
+.ed-menu-panel {
+  position: absolute;
+  top: calc(100% + 0.35rem);
+  right: 0;
+  z-index: 10;
+  min-width: 13rem;
+  padding: 0.3rem;
+  background: var(--ed-raised);
+  border: 1px solid var(--ed-border);
+  border-radius: var(--ed-radius);
+  box-shadow: var(--ed-shadow);
+}
+
+.ed-menu-item {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 0.875rem;
+  text-align: left;
+  padding: 0.45rem 0.6rem;
+  border-radius: 7px;
+  cursor: pointer;
+  color: inherit;
+}
+
+.ed-menu-item:hover {
+  background: var(--ed-accent-soft);
+}
+
+/* The Settings panel: one row per setting, the control first and its explanation beside it. */
+.ed-settings-panel {
+  width: 21rem;
+  padding: 0.5rem;
+}
+
+.ed-setting {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.5rem;
+  border-radius: 7px;
+}
+
+label.ed-setting {
+  cursor: pointer;
+}
+
+label.ed-setting:hover {
+  background: var(--ed-accent-soft);
+}
+
+.ed-setting-check {
+  margin: 0.2rem 0 0;
+  accent-color: var(--ed-accent);
+}
+
+.ed-setting-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+}
+
+.ed-setting-name {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.ed-setting-hint {
+  font-size: 0.8rem;
+  color: var(--ed-muted);
+}
+
+/* ---------- the document ---------- */
+
+/* Positioned, for the picture handle placed in it (see src/editor/pictureHandle.ts). */
+.ed-doc-area {
+  position: relative;
+  overflow: auto;
+  padding: 1.75rem 1.5rem 6rem;
+}
+
+/* The sheet's width is the column of text Settings → Document width chose (static/document.css)
+   plus its own padding, so a line holds what it holds in an exported file. */
+.ed-doc-area > .cd-doc {
+  box-sizing: content-box;
+  max-width: var(--cd-doc-width);
+  margin: 0 auto;
+  background: var(--ed-surface);
+  border: 1px solid var(--ed-border);
+  border-radius: var(--ed-radius);
+  box-shadow: var(--ed-shadow);
+  padding: 2.5rem 3rem 3rem;
+}
+
+.ed-doc-hint {
+  color: var(--ed-muted);
+  font-size: 0.9rem;
+  border: 1px dashed var(--ed-border-strong);
+  border-radius: var(--ed-radius);
+  padding: 1.25rem;
+  margin: 1.5rem 0 0;
+}
+
+/* The block keeps document.css's spacing below it; the side pull is room for the hover highlight. */
+.cd-block.ed-block {
+  position: relative;
+  border-radius: 8px;
+  padding: 0.25rem 0.5rem;
+  margin: 0 -0.5rem 1.25rem;
+}
+
+.cd-block.ed-block:hover {
+  background: var(--ed-sunken);
+}
+
+.cd-block.ed-editing {
+  background: var(--ed-sunken);
+  box-shadow: inset 0 0 0 1px var(--ed-border);
+}
+
+.ed-flash {
+  animation: ed-flash-in 1.8s ease-out 1;
+}
+
+@keyframes ed-flash-in {
+  from {
+    background: var(--ed-flash);
+  }
+  to {
+    background: transparent;
+  }
+}
+
+/* Sits in the gap above the block, so it never covers the first line of the text. */
+.ed-block-tools {
+  position: absolute;
+  top: -0.9rem;
+  right: 0.3rem;
+  display: flex;
+  gap: 0.15rem;
+  padding: 0.15rem;
+  background: var(--ed-raised);
+  border: 1px solid var(--ed-border);
+  border-radius: 8px;
+  box-shadow: var(--ed-shadow);
+  opacity: 0;
+  transition: opacity 120ms ease-in;
+  /* In a narrow column of a row the tools wrap rather than reach over the block beside it. */
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: calc(100% - 0.6rem);
+}
+
+.cd-block.ed-block:hover .ed-block-tools,
+.cd-block.ed-block:focus-within .ed-block-tools,
+.cd-block.ed-editing .ed-block-tools {
+  opacity: 1;
+}
+
+.ed-tool {
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 0.78rem;
+  line-height: 1.2;
+  color: var(--ed-muted);
+  padding: 0.2rem 0.4rem;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.ed-tool:hover:not(:disabled) {
+  background: var(--ed-accent-soft);
+  color: var(--ed-accent);
+}
+
+.ed-tool:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.ed-block-empty {
+  color: var(--ed-muted);
+  font-style: italic;
+}
+
+/* A collapsed block shows about its first three lines of prose and fades out below them, so a long
+   document can be scrolled past it; its ▸ tool opens it again. The text is all still there. */
+.cd-block.ed-collapsed > .cd-content {
+  max-height: 5em;
+  overflow: hidden;
+  /* A mask uses only alpha: opaque at the top, gone at the bottom edge. */
+  mask-image: linear-gradient(to bottom, black 40%, transparent);
+}
+
+.ed-origin {
+  margin: 0.35rem 0 0;
+  font-size: 0.72rem;
+  color: var(--ed-muted);
+}
+
+.ed-origin-role {
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-weight: 600;
+}
+
+.ed-origin-link {
+  color: inherit;
+}
+
+/* ---------- groups ---------- */
+
+/* A group of blocks: a frame with a header line, its own tools on the right. The header leaves room
+   below it for the hover tools of the first block, which sit in the gap above that block. */
+.ed-group {
+  margin: 0 -0.75rem 1.25rem;
+  padding: 0.4rem 0.75rem 0.1rem;
+  border: 1px solid var(--ed-border);
+  border-radius: 10px;
+}
+
+.ed-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin: 0 0 1rem;
+  font-size: 0.72rem;
+  color: var(--ed-muted);
+}
+
+.ed-group-label {
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-weight: 600;
+}
+
+.ed-group-tools {
+  display: flex;
+  gap: 0.15rem;
+}
+
+/* A collapsed group keeps the first lines of its first block or row in view, faded like a
+   collapsed block, and nothing else. */
+.ed-group.ed-group-collapsed > .ed-group-head + * ~ * {
+  display: none;
+}
+
+.ed-group.ed-group-collapsed > .ed-block > .cd-content,
+.ed-group.ed-group-collapsed > .cd-row > .ed-block > .cd-content {
+  max-height: 5em;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, black 40%, transparent);
+}
+
+/* The corner handle that resizes a picture: its bottom right corner sits on the picture's, and it
+   shows the width while it is dragged. */
+.ed-picture-handle {
+  position: absolute;
+  z-index: 2;
+  transform: translate(-100%, -100%);
+  min-width: 1.4rem;
+  height: 1.4rem;
+  padding: 0 0.3rem;
+  border: 1px solid var(--ed-accent);
+  border-radius: 6px 0 6px 0;
+  background: var(--ed-raised);
+  color: var(--ed-accent);
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 1;
+  cursor: nwse-resize;
+  touch-action: none;
+  box-shadow: var(--ed-shadow);
+}
+
+/* Settings → "Show where each block came from" turned off: no caption, on screen or on paper. */
+.ed-hide-origins .ed-origin {
+  display: none;
+}
+
+/* ---------- source editor ---------- */
+
+.ed-edit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+  margin: 0.5rem 0;
+}
+
+.ed-source {
+  width: 100%;
+  min-height: 9rem;
+  overflow: hidden;
+  resize: vertical;
+  border: 1px solid var(--ed-border-strong);
+  border-radius: 8px;
+  padding: 0.75rem;
+  background: var(--ed-surface);
+  color: var(--ed-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 0.82rem;
+  line-height: 1.6;
+  tab-size: 2;
+}
+
+.ed-source:focus {
+  border-color: var(--ed-accent);
+  outline: none;
+}
+
+.ed-preview {
+  border: 1px dashed var(--ed-border-strong);
+  border-radius: 8px;
+  padding: 0.75rem;
+  overflow-x: auto;
+}
+
+/* ---------- open tabs drawer ---------- */
+
+.ed-drawer {
+  display: flex;
+  flex-direction: column;
+  width: 21rem;
+  min-height: 0;
+  background: var(--ed-sunken);
+  border-left: 1px solid var(--ed-border);
+}
+
+.ed-drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.7rem 0.85rem;
+  border-bottom: 1px solid var(--ed-border);
+}
+
+.ed-drawer-label {
+  flex: 1 1 auto;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ed-muted);
+}
+
+.ed-drawer-body {
+  overflow: auto;
+  padding: 0.6rem;
+}
+
+.ed-drawer-note {
+  margin: 0.5rem;
+  color: var(--ed-muted);
+  font-size: 0.85rem;
+}
+
+.ed-tab {
+  background: var(--ed-surface);
+  border: 1px solid var(--ed-border);
+  border-radius: var(--ed-radius);
+  margin-bottom: 0.6rem;
+  overflow: hidden;
+}
+
+.ed-tab-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.5rem 0.6rem;
+  border-bottom: 1px solid var(--ed-border);
+}
+
+.ed-tab-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.ed-tab-error {
+  margin: 0;
+  padding: 0.6rem;
+  color: var(--ed-muted);
+  font-size: 0.82rem;
+}
+
+.ed-tab > .ed-button-small {
+  margin: 0 0.6rem 0.6rem;
+}
+
+.ed-msg-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ed-msg {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.45rem 0.6rem;
+  border-top: 1px solid var(--ed-border);
+}
+
+.ed-msg:first-child {
+  border-top: 0;
+}
+
+.ed-msg-role {
+  flex: 0 0 auto;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ed-muted);
+  width: 4.1rem;
+}
+
+.ed-msg-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.8rem;
+  color: var(--ed-text);
+}
+
+/* ---------- toasts ---------- */
+
+.ed-toasts {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.5rem;
+  max-width: min(26rem, calc(100vw - 2rem));
+}
+
+.ed-toast {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.6rem 0.75rem;
+  background: var(--ed-toast-bg);
+  color: var(--ed-toast-text);
+  border-radius: var(--ed-radius);
+  box-shadow: var(--ed-shadow);
+  font-size: 0.85rem;
+}
+
+.ed-toast-error {
+  background: var(--ed-toast-error-bg);
+}
+
+.ed-toast-text {
+  overflow-wrap: anywhere;
+}
+
+.ed-toast-action {
+  flex: 0 0 auto;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.8rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.ed-toast-action:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.ed-toast-close {
+  flex: 0 0 auto;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 1rem;
+  line-height: 1;
+  padding: 0 0.15rem;
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+.ed-toast-close:hover {
+  opacity: 1;
+}
+
+/* ---------- smaller screens ---------- */
+
+@media (max-width: 1180px) {
+  .ed-app {
+    grid-template-columns: 12.5rem minmax(0, 1fr) auto;
+  }
+
+  .ed-drawer {
+    width: 18rem;
+  }
+
+  .ed-doc-area > .cd-doc {
+    padding: 2rem 2rem 2.5rem;
+  }
+}
+
+@media (max-width: 900px) {
+  .ed-edit {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ---------- print: the document only, and always light ---------- */
+
+@media print {
+  /* The night palette above is screen-only, so paper has the light `--ed-*` values whatever the
+     theme control says. Only the editor's own chrome has to be taken off the page. */
+  html,
+  body {
+    height: auto;
+    background: #fff;
+  }
+
+  .ed-sidebar,
+  .ed-toolbar,
+  .ed-drawer,
+  .ed-toasts,
+  .ed-block-tools,
+  .ed-picture-handle,
+  .ed-group-head,
+  .ed-doc-hint,
+  .ed-block-empty,
+  .ed-source {
+    display: none !important;
+  }
+
+  .ed-app {
+    display: block;
+    height: auto;
+  }
+
+  .ed-workarea {
+    display: block;
+  }
+
+  .ed-doc-area {
+    overflow: visible;
+    padding: 0;
+  }
+
+  .ed-doc-area > .cd-doc {
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  /* Only the editor's own inset is dropped; the spacing between blocks comes from document.css. */
+  .cd-block.ed-block {
+    margin-left: 0;
+    margin-right: 0;
+    padding: 0;
+    background: none !important;
+    box-shadow: none;
+    animation: none;
+  }
+
+  /* Collapsing is how the tab shows a block or a group, not what the document holds: paper gets all
+     of it. A group's frame is only for editing, too. */
+  .cd-block.ed-collapsed > .cd-content,
+  .ed-group.ed-group-collapsed > .ed-block > .cd-content,
+  .ed-group.ed-group-collapsed > .cd-row > .ed-block > .cd-content {
+    max-height: none;
+    overflow: visible;
+    mask-image: none;
+  }
+
+  .ed-group.ed-group-collapsed > .ed-group-head + * ~ .ed-block {
+    display: block;
+  }
+
+  .ed-group.ed-group-collapsed > .ed-group-head + * ~ .cd-row {
+    display: grid;
+  }
+
+  .ed-group {
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .ed-edit {
+    display: block;
+    margin: 0;
+  }
+
+  .ed-preview {
+    border: 0;
+    padding: 0;
+  }
+}

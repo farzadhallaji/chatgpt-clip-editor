@@ -1,0 +1,25 @@
+<!--
+  Synthetic assistant turn mirroring the older ChatGPT code-block DOM (2025): a header div holding the
+  language name, a sticky Copy button, and `code.whitespace-pre!.language-xxx` with highlight.js spans
+  and literal newlines. The third block has neither a language class nor a header label, so it must
+  come out as a plain fence.
+-->
+<section data-turn="assistant">
+  <div data-message-author-role="assistant" data-message-id="msg-2025-a1" dir="auto" data-message-model-slug="gpt-4o">
+    <div class="flex w-full flex-col gap-1">
+      <div class="markdown prose w-full break-words">
+        <p data-start="0" data-end="20">Legacy rendering.</p>
+        <pre class="overflow-visible!"><div class="contain-inline-size rounded-md border-token-border-medium relative bg-token-sunk"><div class="flex items-center text-token-text-secondary px-4 py-2 text-xs font-sans justify-between rounded-t-md h-9 bg-token-main-surface-secondary select-none">python</div><div class="sticky top-9"><div class="absolute end-0 bottom-0 flex h-9 items-center pe-2"><button class="flex gap-1 items-center select-none px-4 py-1" aria-label="Copy"><svg width="16" height="16" aria-hidden="true"><path d="M0 0h16v16H0z"></path></svg>Copy</button></div></div><div class="overflow-y-auto p-4" dir="ltr"><code class="whitespace-pre! language-python"><span class="hljs-keyword">def</span> <span class="hljs-title">rank</span>(bids):
+    <span class="hljs-keyword">return</span> sorted(bids)
+</code></div></div></pre>
+        <pre class="overflow-visible!"><div class="contain-inline-size rounded-md border-token-border-medium relative bg-token-sunk"><div class="flex items-center text-token-text-secondary px-4 py-2 text-xs font-sans justify-between rounded-t-md h-9 bg-token-main-surface-secondary select-none">svg</div><div class="sticky top-9"><div class="absolute end-0 bottom-0 flex h-9 items-center pe-2"><button class="flex gap-1 items-center select-none px-4 py-1" aria-label="Copy">Copy</button></div></div><div class="overflow-y-auto p-4" dir="ltr"><code class="whitespace-pre! language-svg">&lt;svg xmlns=<span class="hljs-string">"http://www.w3.org/2000/svg"</span> viewBox=<span class="hljs-string">"0 0 10 10"</span>&gt;
+  &lt;rect width=<span class="hljs-string">"10"</span> height=<span class="hljs-string">"10"</span> fill=<span class="hljs-string">"#111"</span>/&gt;
+&lt;/svg&gt;
+</code></div></div></pre>
+        <pre class="overflow-visible!"><div class="contain-inline-size rounded-md relative bg-token-sunk"><div class="overflow-y-auto p-4" dir="ltr"><code class="whitespace-pre!">plain block, no language
+second line
+</code></div></div></pre>
+      </div>
+    </div>
+  </div>
+</section>

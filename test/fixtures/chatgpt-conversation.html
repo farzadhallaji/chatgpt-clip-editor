@@ -1,0 +1,21 @@
+<!--
+  Synthetic two-turn conversation: a user prompt followed by an assistant answer with inline math.
+  Used to check that one selection spanning both turns yields one Markdown chunk per message.
+-->
+<main>
+  <section data-turn="user">
+    <div data-message-author-role="user" data-message-id="msg-conv-user" dir="auto">
+      <div class="user-message-bubble-color relative rounded-3xl px-5 py-2.5"><div class="whitespace-pre-wrap">What is the reserve price?</div></div>
+    </div>
+  </section>
+  <section data-turn="assistant">
+    <div data-message-author-role="assistant" data-message-id="msg-conv-assistant" dir="auto" data-message-model-slug="gpt-x">
+      <div class="flex w-full flex-col gap-1">
+        <div class="markdown prose w-full break-words">
+          <p data-start="0" data-end="60">It is <span data-tex="m - \kappa I" data-display="false"></span> for every bidder.</p>
+          <p data-start="62" data-end="90">The seller announces it first.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>

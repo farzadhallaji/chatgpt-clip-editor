@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="system">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ChatGPT Clip Editor</title>
+    <!-- First, and never deferred: it puts the stored theme on <html> before the body is parsed, so
+         Night cannot paint as a light page first (src/editor/themeBoot.ts). -->
+    <script src="theme-boot.js"></script>
+    <link rel="stylesheet" href="katex-embedded.css" />
+    <link rel="stylesheet" href="document.css" />
+    <link rel="stylesheet" href="editor.css" />
+    <script src="editor.js" defer></script>
+  </head>
+  <body>
+    <div class="ed-screen" id="ed-screen">
+      <div class="ed-screen-card">
+        <h1 class="ed-screen-heading" id="ed-screen-heading">ChatGPT Clip Editor</h1>
+        <p class="ed-screen-message" id="ed-screen-message">Loading your clips…</p>
+        <div class="ed-screen-actions" id="ed-screen-actions"></div>
+      </div>
+    </div>
+
+    <div class="ed-app" id="ed-app" hidden>
+      <aside class="ed-sidebar">
+        <div class="ed-sidebar-head">
+          <span class="ed-sidebar-label">Documents</span>
+          <button class="ed-button ed-button-small" id="ed-new-doc" type="button">New</button>
+        </div>
+        <ul class="ed-doc-list" id="ed-doc-list"></ul>
+      </aside>
+
+      <div class="ed-workarea">
+        <header class="ed-toolbar">
+          <input
+            class="ed-title-input"
+            id="ed-doc-title"
+            type="text"
+            placeholder="Document title"
+            aria-label="Document title"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <div class="ed-toolbar-actions">
+            <!-- src/editor/theme.ts fills this with System / Light / Night and keeps
+                 <html data-theme> in step with it. -->
+            <select class="ed-select" id="ed-theme" aria-label="Theme"></select>
+            <button class="ed-button" id="ed-add-text" type="button">+ Text block</button>
+            <button class="ed-button" id="ed-open-tabs" type="button">From open tabs</button>
+            <div class="ed-menu">
+              <button class="ed-button" id="ed-export" type="button" aria-haspopup="menu" aria-expanded="false">
+                Export
+              </button>
+              <div class="ed-menu-panel" id="ed-export-menu" role="menu" hidden>
+                <button class="ed-menu-item" id="ed-export-doc-html" type="button" role="menuitem">
+                  This document (HTML)
+                </button>
+                <button class="ed-menu-item" id="ed-export-all-html" type="button" role="menuitem">
+                  Everything (HTML)
+                </button>
+                <button class="ed-menu-item" id="ed-export-all-zip" type="button" role="menuitem">
+                  Everything (ZIP)
+                </button>
+              </div>
+            </div>
+            <button class="ed-button" id="ed-import" type="button">Import</button>
+            <input id="ed-import-file" type="file" accept=".html,.htm,.zip" hidden />
+            <div class="ed-menu">
+              <button class="ed-button" id="ed-settings" type="button" aria-haspopup="dialog" aria-expanded="false">
+                Settings
+              </button>
+              <div class="ed-menu-panel ed-settings-panel" id="ed-settings-panel" role="dialog" aria-label="Settings" hidden>
+                <label class="ed-setting">
+                  <input class="ed-setting-check" id="ed-setting-chat-tools" type="checkbox" />
+                  <span class="ed-setting-text">
+                    <span class="ed-setting-name">Clipping tools in ChatGPT tabs</span>
+                    <span class="ed-setting-hint">
+                      Show Clip, Send to editor and the part checkboxes when a tab opens. The ✂ handle at a tab’s right edge hides or shows them there for a while.
+                    </span>
+                  </span>
+                </label>
+                <label class="ed-setting">
+                  <input class="ed-setting-check" id="ed-setting-part-checkboxes" type="checkbox" />
+                  <span class="ed-setting-text">
+                    <span class="ed-setting-name">Checkboxes for each part of a reply</span>
+                    <span class="ed-setting-hint">
+                      On chatgpt.com, tick paragraphs, list items, tables, code or pictures and send just those.
+                    </span>
+                  </span>
+                </label>
+                <label class="ed-setting">
+                  <input class="ed-setting-check" id="ed-setting-origin-captions" type="checkbox" />
+                  <span class="ed-setting-text">
+                    <span class="ed-setting-name">Show where each block came from</span>
+                    <span class="ed-setting-hint">
+                      The “assistant · conversation” line under a block, on screen and when printing.
+                    </span>
+                  </span>
+                </label>
+                <label class="ed-setting">
+                  <span class="ed-setting-text">
+                    <span class="ed-setting-name">Document width</span>
+                    <span class="ed-setting-hint">
+                      How wide the text runs on screen, here and in exported files. Printing uses the page’s width.
+                    </span>
+                    <!-- src/editor/settingsPanel.ts fills the choices. -->
+                    <select class="ed-select" id="ed-setting-doc-width"></select>
+                  </span>
+                </label>
+                <div class="ed-setting">
+                  <span class="ed-setting-text">
+                    <span class="ed-setting-name">Images from other sites</span>
+                    <span class="ed-setting-hint" id="ed-image-permission-status"></span>
+                    <!-- src/editor/settingsPanel.ts names this button after what Chrome reports. -->
+                    <button class="ed-button ed-button-small" id="ed-image-permission" type="button"></button>
+                  </span>
+                </div>
+              </div>
+            </div>
+            <button class="ed-button ed-button-primary" id="ed-print" type="button">Print / PDF</button>
+          </div>
+        </header>
+
+        <div class="ed-doc-area" id="ed-doc-area"></div>
+      </div>
+
+      <aside class="ed-drawer" id="ed-drawer" aria-label="Open ChatGPT tabs" hidden>
+        <div class="ed-drawer-head">
+          <span class="ed-drawer-label">Open ChatGPT tabs</span>
+          <button class="ed-button ed-button-small" id="ed-drawer-refresh" type="button">Refresh</button>
+          <button class="ed-button ed-button-small" id="ed-drawer-close" type="button">Close</button>
+        </div>
+        <div class="ed-drawer-body" id="ed-drawer-body"></div>
+      </aside>
+    </div>
+
+    <div class="ed-toasts" id="ed-toasts" aria-live="polite"></div>
+  </body>
+</html>

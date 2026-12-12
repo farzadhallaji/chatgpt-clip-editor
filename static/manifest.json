@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "ChatGPT Clip Editor",
+  "version": "0.1.0",
+  "description": "Clip ChatGPT responses (with LaTeX and SVG) into an editor page; save them as one HTML file or print to PDF.",
+  "minimum_chrome_version": "120",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Open clip editor"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://chatgpt.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "permissions": ["storage", "unlimitedStorage", "scripting"],
+  "host_permissions": ["https://chatgpt.com/*"],
+  "optional_host_permissions": ["https://*/*"]
+}

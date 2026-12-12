@@ -1,0 +1,53 @@
+<!--
+  Synthetic reply in the layout ChatGPT renders some replies in as of 2026-12: inside the usual
+  `[data-markdown-text-style]` body, a `data-markdown-copy="contents"` wrapper, an inset div, a hidden
+  div and a themed div lead down to one `[data-dil-response]` element, whose children are the blocks:
+  `data-d-component="text"` paragraphs (bold runs in inline text spans), `"title"` headings, inline
+  and `data-d-block` display `"math"` (KaTeX only, no data-math-source), a bordered `"box"` holding a
+  diagram picture and its caption, and a `"table"` whose cells hold text paragraphs.
+
+  Every <span data-tex="…" data-display="…"> is replaced by real KaTeX output before the test runs.
+-->
+<div data-final-response data-content-search-unit-key="conv-12:2:assistant" data-chatgpt-assistant-response data-chatgpt-search-unit-key="conv-12:2:assistant" data-chatgpt-search-message-ids="a-1201 a-1202">
+  <div data-response-body="a-1201">
+    <div class="group flex min-w-0 flex-col">
+      <div dir="auto" data-markdown-text-style="assistant-message">
+        <div class="my-4 first:mt-0 last:mb-0 empty:hidden" data-dil-source-message-id="a-1201" data-chatgpt-copy-reference="a-1201" data-markdown-copy="contents">
+          <div class="[--entity-prose-inset:0px]">
+            <div hidden></div>
+            <div class="relative" data-theme="dark">
+              <div dir="auto" data-dil-response data-d-direction="col" data-dil-message-id="a-1201">
+                <p data-d-text-flow data-d-component="text">The reserve price is set <span data-d-text-flow data-d-component="text" data-d-default-strong data-d-inline><strong>before bidding opens</strong></span>, and it never moves.</p>
+                <h2 data-d-text-flow data-d-component="title" data-d-size="lg" data-d-weight="semibold"><strong>The bound</strong></h2>
+                <p data-d-text-flow data-d-component="text">For every bidder <span data-d-component="math" dir="ltr"><span data-tex="i" data-display="false"></span></span> the payment satisfies</p>
+                <div data-d-block data-d-component="math" dir="ltr"><span data-tex="p_i \le v_i - \kappa" data-display="true"></span></div>
+                <div data-d-component="box" data-d-direction="col" data-d-has-border>
+                  <img alt data-d-component="svg" decoding="async" src="data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2040%2020%22%3E%3Crect%20width%3D%2240%22%20height%3D%2220%22%20fill%3D%22%23eef%22%2F%3E%3C%2Fsvg%3E">
+                  <span data-d-text-flow data-d-component="caption" data-d-size="lg" data-d-weight="normal" data-d-text-align="center">Bids above the reserve clear.</span>
+                </div>
+                <div data-d-column-sizing="auto" data-d-component="table">
+                  <div data-d-table-viewport="true">
+                    <table data-d-column-sizing="auto" data-d-dividers>
+                      <tbody>
+                        <tr data-d-component="table-row">
+                          <th data-d-component="table-cell" data-d-valign="start" scope="col"><p data-d-text-flow data-d-component="text">Bidder</p></th>
+                          <th data-d-component="table-cell" data-d-valign="start" scope="col"><p data-d-text-flow data-d-component="text">Payment</p></th>
+                        </tr>
+                        <tr data-d-component="table-row">
+                          <td data-d-component="table-cell" data-d-valign="start"><p data-d-text-flow data-d-component="text">first</p></td>
+                          <td data-d-component="table-cell" data-d-valign="start"><p data-d-text-flow data-d-component="text"><span data-d-component="math" dir="ltr"><span data-tex="p_1" data-display="false"></span></span></p></td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div aria-hidden="true"></div>
+                </div>
+                <p data-d-text-flow data-d-component="text">That settles it.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

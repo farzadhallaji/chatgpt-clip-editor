@@ -1,0 +1,789 @@
+/**
+ * The active document in the main area: its printable title, one element per block, the hover tools,
+ * and the side-by-side source/preview editor.
+ *
+ * The view never mutates the workspace: every tool calls the store, and the store calls back with
+ * what changed (see ./app.ts), which is when the view redraws exactly that part. The one thing the
+ * view keeps itself is which blocks and groups are collapsed: that is how this tab shows the
+ * document, not part of it, so it is neither saved nor exported, and print shows every block whole.
+ *
+ * A group (see `blockUnits`) is drawn as a framed section: a header with the group's own tools, then
+ * its blocks. Print and export show the blocks without the frame. Blocks side by side (see
+ * `blockRows`) are drawn in a `.cd-row` of equal columns, here, on paper and in an export alike.
+ *
+ * A picture of a rendered block is resized with the corner handle of ./pictureHandle.ts, which
+ * writes its width into the block's Markdown (see `withPictureWidth`).
+ *
+ * Pictures come in as `data:` pictures (see ./pastedImages.ts): pasted or dropped into a block's
+ * source, picked with its Image… tool, or pasted on the page outside any field, which adds them as a
+ * new block at the end of the document.
+ */
+
+import { describeError } from '../errorText';
+import type { Block, Doc } from '../model';
+import { blockRows, blockUnits, groupRows, runIndexAt } from '../model';
+import { SHOWABLE_IMAGE_TYPES, renderMarkdown, withPictureWidth } from '../render/markdown';
+import { imageFilesIn, imagesAsMarkdown, withParagraphAt } from './pastedImages';
+import type { PictureResize } from './pictureHandle';
+import { PictureHandle } from './pictureHandle';
+import type { ToastHost } from './toast';
+import type { WorkspaceStore } from './workspaceStore';
+
+export type DocViewElements = {
+  /** The scrolling area that holds the document. */
+  docArea: HTMLElement;
+};
+
+type DocViewConfig = {
+  elements: DocViewElements;
+  store: WorkspaceStore;
+  toasts: ToastHost;
+  /** Heading shown while the active document has no title of its own. */
+  untitledHeading: string;
+  /** The most bytes one pasted, dropped or picked picture may have. */
+  imageMaxBytes: number;
+};
+
+const EMPTY_BLOCK_TEXT = 'Empty block — press Edit to write something.';
+const COLLAPSED_CLASS = 'ed-collapsed';
+const COLLAPSE_TOOL = { label: '▾', title: 'Collapse this block' };
+const EXPAND_TOOL = { label: '▸', title: 'Expand this block' };
+const GROUP_COLLAPSED_CLASS = 'ed-group-collapsed';
+const COLLAPSE_GROUP_TOOL = { label: '▾', title: 'Collapse this group' };
+const EXPAND_GROUP_TOOL = { label: '▸', title: 'Expand this group' };
+
+/**
+ * What a block's tools may do where it stands. Up and down move its whole row, inside its group or
+ * past whole groups; left and right move it along a row of more than one block (`inRow`).
+ */
+type BlockPlace = {
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  inRow: boolean;
+  canMoveLeft: boolean;
+  canMoveRight: boolean;
+  canSitBeside: boolean;
+  canGroupWithNext: boolean;
+};
+const EMPTY_DOC_TEXT =
+  'No blocks yet. Clip a response from a ChatGPT tab, pull one in with “From open tabs”, or add a text block.';
+
+export class DocView {
+  private readonly config: DocViewConfig;
+  private readonly article: HTMLElement;
+  private readonly heading: HTMLHeadingElement;
+  private readonly emptyHint: HTMLParagraphElement;
+  private blockElements = new Map<string, HTMLElement>();
+  private editingBlockId: string | null = null;
+  /**
+   * The blocks shown collapsed, by id. Ids are unique across documents, so the set outlives switching
+   * documents and redraws; a deleted block's id stays, so Undo brings the block back as it was.
+   */
+  private readonly collapsedBlockIds = new Set<string>();
+  /** The groups shown collapsed, by id: only the first lines of their first block stay in view. */
+  private readonly collapsedGroupIds = new Set<string>();
+  private groupElements = new Map<string, HTMLElement>();
+  private openEditor: { blockId: string; area: HTMLTextAreaElement; preview: HTMLElement } | null = null;
+  private readonly pictureHandle: PictureHandle;
+
+  constructor(config: DocViewConfig) {
+    this.config = config;
+    this.article = document.createElement('article');
+    this.article.className = 'cd-doc';
+    this.heading = document.createElement('h1');
+    this.heading.className = 'cd-doc-title';
+    this.emptyHint = document.createElement('p');
+    this.emptyHint.className = 'ed-doc-hint';
+    this.emptyHint.textContent = EMPTY_DOC_TEXT;
+    config.elements.docArea.replaceChildren(this.article);
+    this.pictureHandle = new PictureHandle({
+      area: config.elements.docArea,
+      onResize: (change) => {
+        this.resizePicture(change);
+      },
+    });
+    // A paste with nothing focused is dispatched at the body, and every other one passes through it.
+    document.body.addEventListener('paste', (event) => {
+      this.pasteOnPage(event);
+    });
+  }
+
+  render(): void {
+    this.renderTitle();
+    this.renderBlocks([]);
+  }
+
+  renderTitle(): void {
+    const title = this.config.store.activeDoc().title;
+    this.heading.textContent = title.trim().length === 0 ? this.config.untitledHeading : title;
+  }
+
+  /** Rebuilds the block list. A block being edited keeps its element, so the source stays as typed. */
+  renderBlocks(flashBlockIds: string[]): void {
+    const doc = this.config.store.activeDoc();
+    const editingId = this.editingBlockId;
+    if (editingId !== null && !doc.blocks.some((block) => block.id === editingId)) {
+      this.editingBlockId = null;
+      this.openEditor = null;
+    }
+    this.pictureHandle.hide();
+    const elements = new Map<string, HTMLElement>();
+    const groups = new Map<string, HTMLElement>();
+    const rows = blockRows(doc.blocks);
+    // Rows never reach out of a unit: a unit is a whole group, or a row in no group.
+    const children = blockUnits(doc.blocks).map((unit) => {
+      const unitChildren = rows
+        .filter((row) => row.start >= unit.start && row.end <= unit.end)
+        .map((row) => {
+          const rowElements: HTMLElement[] = [];
+          for (let index = row.start; index <= row.end; index++) {
+            const block = doc.blocks[index];
+            if (block === undefined) throw new Error(`document "${doc.id}" has no block at ${String(index)}`);
+            const element = this.blockElementFor({ doc, block, index });
+            elements.set(block.id, element);
+            rowElements.push(element);
+          }
+          const single = rowElements.length === 1 ? rowElements[0] : undefined;
+          return single === undefined ? rowShell(rowElements) : single;
+        });
+      if (unit.groupId === null) return unitChildren;
+      const section = this.buildGroup({
+        doc,
+        groupId: unit.groupId,
+        children: unitChildren,
+        blockCount: unit.end - unit.start + 1,
+      });
+      groups.set(unit.groupId, section);
+      return [section];
+    });
+    this.blockElements = elements;
+    this.groupElements = groups;
+    this.article.replaceChildren(this.heading, ...children.flat());
+    if (doc.blocks.length === 0) this.article.append(this.emptyHint);
+    this.flash(flashBlockIds);
+  }
+
+  /** The markdown of one block changed somewhere else; the open editor already shows its own text. */
+  onBlockMarkdownChanged(blockId: string): void {
+    if (this.editingBlockId === blockId) return;
+    this.rebuildBlock(blockId);
+  }
+
+  editBlock(blockId: string): void {
+    // A block of a collapsed group may be out of sight; editing it opens the group.
+    this.expandGroupOf(blockId);
+    if (this.editingBlockId !== blockId) {
+      this.finishEditing();
+      this.editingBlockId = blockId;
+      this.rebuildBlock(blockId);
+    }
+    const open = this.openEditor;
+    if (open === null || open.blockId !== blockId) return;
+    growTextarea(open.area);
+    open.area.focus();
+    open.area.setSelectionRange(open.area.value.length, open.area.value.length);
+  }
+
+  finishEditing(): void {
+    const blockId = this.editingBlockId;
+    if (blockId === null) return;
+    this.editingBlockId = null;
+    this.openEditor = null;
+    this.rebuildBlock(blockId);
+  }
+
+  private rebuildBlock(blockId: string): void {
+    const doc = this.config.store.activeDoc();
+    const index = doc.blocks.findIndex((candidate) => candidate.id === blockId);
+    const block = index === -1 ? undefined : doc.blocks[index];
+    const previous = this.blockElements.get(blockId);
+    if (block === undefined || previous === undefined) {
+      // The block or its element is not where this view last saw it; redraw the whole list.
+      this.renderBlocks([]);
+      return;
+    }
+    const element = this.blockElementFor({ doc, block, index });
+    previous.replaceWith(element);
+    this.blockElements.set(blockId, element);
+  }
+
+  /**
+   * The element for one block: the editor when it is the block being edited (keeping the element the
+   * open editor already lives in), otherwise the rendered view.
+   */
+  private blockElementFor(context: { doc: Doc; block: Block; index: number }): HTMLElement {
+    if (context.block.id !== this.editingBlockId) return this.buildRenderedBlock(context);
+    const open = this.openEditor;
+    if (open !== null && open.blockId === context.block.id) {
+      const kept = this.blockElements.get(context.block.id);
+      if (kept !== undefined) return kept;
+    }
+    return this.buildEditingBlock({ doc: context.doc, block: context.block });
+  }
+
+  private buildRenderedBlock(context: { doc: Doc; block: Block; index: number }): HTMLElement {
+    const docId = context.doc.id;
+    const blockId = context.block.id;
+    const beside = context.block.beside;
+    const place = blockPlace(context.doc, context.index);
+    const element = blockShell(blockId);
+    const move = (direction: 'up' | 'down' | 'left' | 'right'): void => {
+      this.finishEditing();
+      this.run(() => {
+        this.config.store.moveBlock({ docId, blockId, direction });
+      });
+    };
+
+    const collapseTool = toolButton({
+      label: COLLAPSE_TOOL.label,
+      title: COLLAPSE_TOOL.title,
+      enabled: true,
+      run: () => {
+        if (this.collapsedBlockIds.has(blockId)) this.collapsedBlockIds.delete(blockId);
+        else this.collapsedBlockIds.add(blockId);
+        showCollapsed({ element, tool: collapseTool, collapsed: this.collapsedBlockIds.has(blockId) });
+      },
+    });
+    showCollapsed({ element, tool: collapseTool, collapsed: this.collapsedBlockIds.has(blockId) });
+
+    const tools = document.createElement('div');
+    tools.className = 'ed-block-tools';
+    tools.append(
+      collapseTool,
+      toolButton({
+        label: 'Edit',
+        title: 'Edit the Markdown and LaTeX source',
+        enabled: true,
+        run: () => {
+          this.editBlock(blockId);
+        },
+      }),
+      toolButton({
+        label: '↑',
+        title: place.inRow ? 'Move this row up' : 'Move this block up',
+        enabled: place.canMoveUp,
+        run: () => {
+          move('up');
+        },
+      }),
+      toolButton({
+        label: '↓',
+        title: place.inRow ? 'Move this row down' : 'Move this block down',
+        enabled: place.canMoveDown,
+        run: () => {
+          move('down');
+        },
+      }),
+    );
+    if (place.inRow) {
+      tools.append(
+        toolButton({
+          label: '←',
+          title: 'Move this block left',
+          enabled: place.canMoveLeft,
+          run: () => {
+            move('left');
+          },
+        }),
+        toolButton({
+          label: '→',
+          title: 'Move this block right',
+          enabled: place.canMoveRight,
+          run: () => {
+            move('right');
+          },
+        }),
+      );
+    }
+    tools.append(
+      toolButton({
+        label: '+',
+        title: 'Insert a text block below',
+        enabled: true,
+        run: () => {
+          this.finishEditing();
+          this.run(() => {
+            const created = this.config.store.insertTextBlockAfter({
+              docId,
+              afterBlockId: blockId,
+              markdown: '',
+            });
+            this.editBlock(created);
+          });
+        },
+      }),
+      toolButton({
+        label: beside ? 'Below' : 'Beside',
+        title: beside ? 'Put this block below the one before it, on a line of its own' : 'Put this block beside the one before it',
+        enabled: beside || place.canSitBeside,
+        run: () => {
+          this.finishEditing();
+          this.run(() => {
+            this.config.store.setBeside({ docId, blockId, beside: !beside });
+          });
+        },
+      }),
+      toolButton({
+        label: 'Group',
+        title: 'Group with the block below',
+        enabled: place.canGroupWithNext,
+        run: () => {
+          this.finishEditing();
+          this.run(() => {
+            this.config.store.groupWithNext({ docId, blockId });
+          });
+        },
+      }),
+      toolButton({
+        label: 'Delete',
+        title: 'Delete this block',
+        enabled: true,
+        run: () => {
+          this.finishEditing();
+          this.run(() => {
+            const removed = this.config.store.deleteBlock({ docId, blockId });
+            this.config.toasts.showWithAction({
+              message: 'Block deleted',
+              actionLabel: 'Undo',
+              onAction: () => {
+                this.run(() => {
+                  this.config.store.restoreBlock({ docId, removed });
+                });
+              },
+            });
+          });
+        },
+      }),
+    );
+
+    const content = document.createElement('div');
+    content.className = 'cd-content';
+    paint(content, context.block.markdown);
+    content.addEventListener('dblclick', () => {
+      this.editBlock(blockId);
+    });
+
+    element.append(tools, content, originCaption(context.block));
+    return element;
+  }
+
+  private buildEditingBlock(context: { doc: Doc; block: Block }): HTMLElement {
+    const docId = context.doc.id;
+    const blockId = context.block.id;
+    const element = blockShell(blockId);
+    element.classList.add('ed-editing');
+
+    const tools = document.createElement('div');
+    tools.className = 'ed-block-tools';
+    const area = document.createElement('textarea');
+    area.className = 'ed-source';
+    area.spellcheck = false;
+    area.value = context.block.markdown;
+    area.setAttribute('aria-label', 'Markdown and LaTeX source');
+
+    const picker = document.createElement('input');
+    picker.type = 'file';
+    picker.accept = SHOWABLE_IMAGE_TYPES.join(',');
+    picker.multiple = true;
+    picker.hidden = true;
+    picker.addEventListener('change', () => {
+      const files = picker.files === null ? [] : [...picker.files];
+      picker.value = '';
+      if (files.length > 0) this.insertImages({ docId, blockId, area, files });
+    });
+    tools.append(
+      toolButton({
+        label: 'Image…',
+        title: 'Insert a picture from a file (or paste or drop one into the source)',
+        enabled: true,
+        run: () => {
+          picker.click();
+        },
+      }),
+      toolButton({
+        label: 'Done',
+        title: 'Finish editing (Ctrl/Cmd+Enter or Esc)',
+        enabled: true,
+        run: () => {
+          this.finishEditing();
+        },
+      }),
+      picker,
+    );
+
+    const preview = document.createElement('div');
+    preview.className = 'cd-content ed-preview';
+    paint(preview, context.block.markdown);
+
+    area.addEventListener('input', () => {
+      growTextarea(area);
+      paint(preview, area.value);
+      this.run(() => {
+        this.config.store.setBlockMarkdown({ docId, blockId, markdown: area.value });
+      });
+    });
+    area.addEventListener('keydown', (event) => {
+      const finish = event.key === 'Escape' || (event.key === 'Enter' && (event.ctrlKey || event.metaKey));
+      if (!finish) return;
+      event.preventDefault();
+      this.finishEditing();
+    });
+    area.addEventListener('paste', (event) => {
+      const files = imageFilesIn(event.clipboardData);
+      if (files.length === 0) return;
+      event.preventDefault();
+      this.insertImages({ docId, blockId, area, files });
+    });
+    // A drag only says that it carries files; which ones is known once they are dropped.
+    area.addEventListener('dragover', (event) => {
+      if (event.dataTransfer !== null && event.dataTransfer.types.includes('Files')) event.preventDefault();
+    });
+    area.addEventListener('drop', (event) => {
+      const files = imageFilesIn(event.dataTransfer);
+      if (files.length === 0) return;
+      event.preventDefault();
+      this.insertImages({ docId, blockId, area, files });
+    });
+
+    const pane = document.createElement('div');
+    pane.className = 'ed-edit';
+    pane.append(area, preview);
+
+    element.append(tools, pane, originCaption(context.block));
+    this.openEditor = { blockId, area, preview };
+    return element;
+  }
+
+  /**
+   * Puts the pictures into a block being edited, as a paragraph at the caret, through the same input
+   * path as typing. Reading them takes a moment; if the editor was closed meanwhile, they are added
+   * to the end of the block instead of being lost with the closed editor.
+   */
+  private insertImages(target: { docId: string; blockId: string; area: HTMLTextAreaElement; files: File[] }): void {
+    const start = target.area.selectionStart;
+    const end = target.area.selectionEnd;
+    imagesAsMarkdown({ files: target.files, maxBytes: this.config.imageMaxBytes }).then(
+      (markdown) => {
+        const open = this.openEditor;
+        if (open !== null && open.area === target.area) {
+          const placed = withParagraphAt({ text: target.area.value, start, end, insert: markdown });
+          target.area.value = placed.text;
+          target.area.setSelectionRange(placed.caret, placed.caret);
+          target.area.dispatchEvent(new Event('input', { bubbles: true }));
+          return;
+        }
+        this.run(() => {
+          const block = this.config.store.docById(target.docId).blocks.find((candidate) => candidate.id === target.blockId);
+          if (block === undefined) throw new Error('the block the picture was meant for is gone');
+          const placed = withParagraphAt({ text: block.markdown, start: block.markdown.length, end: block.markdown.length, insert: markdown });
+          this.config.store.setBlockMarkdown({ docId: target.docId, blockId: target.blockId, markdown: placed.text });
+        });
+      },
+      (error: unknown) => {
+        this.config.toasts.show({ message: describeError(error), kind: 'error' });
+      },
+    );
+  }
+
+  /**
+   * A picture pasted on the page — not into a field, which handles its own paste — becomes a new
+   * block at the end of the active document.
+   */
+  private pasteOnPage(event: ClipboardEvent): void {
+    if (event.defaultPrevented) return;
+    const target = event.target;
+    if (target instanceof HTMLElement && (target.closest('input, textarea, select') !== null || target.isContentEditable)) {
+      return;
+    }
+    const files = imageFilesIn(event.clipboardData);
+    if (files.length === 0) return;
+    event.preventDefault();
+    const docId = this.config.store.activeDoc().id;
+    imagesAsMarkdown({ files, maxBytes: this.config.imageMaxBytes }).then(
+      (markdown) => {
+        this.run(() => {
+          const created = this.config.store.appendTextBlock({ docId, markdown });
+          this.flash([created]);
+          this.config.toasts.show({
+            message: files.length === 1 ? 'Added the pasted picture as a new block' : `Added the ${String(files.length)} pasted pictures as a new block`,
+            kind: 'info',
+          });
+        });
+      },
+      (error: unknown) => {
+        this.config.toasts.show({ message: describeError(error), kind: 'error' });
+      },
+    );
+  }
+
+  /** Writes the width the picture handle chose into the block's Markdown, which redraws the block. */
+  private resizePicture(change: PictureResize): void {
+    this.run(() => {
+      const doc = this.config.store.activeDoc();
+      const block = doc.blocks.find((candidate) => candidate.id === change.blockId);
+      if (block === undefined) throw new Error('The block of that picture is no longer in the document.');
+      const markdown = withPictureWidth({ markdown: block.markdown, number: change.number, widthPercent: change.widthPercent });
+      this.config.store.setBlockMarkdown({ docId: doc.id, blockId: block.id, markdown });
+    });
+  }
+
+  /**
+   * The framed section of one group: a header naming how many blocks it holds, with the group's own
+   * tools, then its blocks and rows.
+   */
+  private buildGroup(context: { doc: Doc; groupId: string; children: HTMLElement[]; blockCount: number }): HTMLElement {
+    const docId = context.doc.id;
+    const groupId = context.groupId;
+    const units = blockUnits(context.doc.blocks);
+    const unitIndex = units.findIndex((unit) => unit.groupId === groupId);
+    const section = document.createElement('section');
+    section.className = 'ed-group';
+    section.dataset.groupId = groupId;
+
+    const head = document.createElement('div');
+    head.className = 'ed-group-head';
+    const label = document.createElement('span');
+    label.className = 'ed-group-label';
+    const count = context.blockCount;
+    label.textContent = count === 1 ? 'Group · 1 block' : `Group · ${String(count)} blocks`;
+
+    const collapseTool = toolButton({
+      label: COLLAPSE_GROUP_TOOL.label,
+      title: COLLAPSE_GROUP_TOOL.title,
+      enabled: true,
+      run: () => {
+        if (this.collapsedGroupIds.has(groupId)) this.collapsedGroupIds.delete(groupId);
+        else {
+          // What is being typed in a block of the group would vanish from sight; finish it first.
+          if (this.editingBlockIn(groupId)) this.finishEditing();
+          this.collapsedGroupIds.add(groupId);
+        }
+        showGroupCollapsed({ section, tool: collapseTool, collapsed: this.collapsedGroupIds.has(groupId) });
+      },
+    });
+    showGroupCollapsed({ section, tool: collapseTool, collapsed: this.collapsedGroupIds.has(groupId) });
+
+    const tools = document.createElement('div');
+    tools.className = 'ed-group-tools';
+    tools.append(
+      collapseTool,
+      toolButton({
+        label: '↑',
+        title: 'Move this group up',
+        enabled: unitIndex > 0,
+        run: () => {
+          this.finishEditing();
+          this.run(() => {
+            this.config.store.moveGroup({ docId, groupId, direction: 'up' });
+          });
+        },
+      }),
+      toolButton({
+        label: '↓',
+        title: 'Move this group down',
+        enabled: unitIndex !== -1 && unitIndex < units.length - 1,
+        run: () => {
+          this.finishEditing();
+          this.run(() => {
+            this.config.store.moveGroup({ docId, groupId, direction: 'down' });
+          });
+        },
+      }),
+      toolButton({
+        label: 'Ungroup',
+        title: 'Take these blocks out of the group',
+        enabled: true,
+        run: () => {
+          this.finishEditing();
+          this.run(() => {
+            this.config.store.ungroup({ docId, groupId });
+          });
+        },
+      }),
+    );
+    head.append(label, tools);
+    section.append(head, ...context.children);
+    return section;
+  }
+
+  /** True when the block being edited belongs to the group. */
+  private editingBlockIn(groupId: string): boolean {
+    const editingId = this.editingBlockId;
+    if (editingId === null) return false;
+    return this.config.store.activeDoc().blocks.some((block) => block.id === editingId && block.groupId === groupId);
+  }
+
+  /** Opens the collapsed group a block belongs to, so the block can be seen. */
+  private expandGroupOf(blockId: string): void {
+    const block = this.config.store.activeDoc().blocks.find((candidate) => candidate.id === blockId);
+    if (block === undefined || block.groupId === null || !this.collapsedGroupIds.has(block.groupId)) return;
+    this.collapsedGroupIds.delete(block.groupId);
+    const section = this.groupElements.get(block.groupId);
+    const tool = section === undefined ? null : section.querySelector<HTMLButtonElement>('.ed-group-tools .ed-tool');
+    if (section === undefined || tool === null) return;
+    showGroupCollapsed({ section, tool, collapsed: false });
+  }
+
+  private flash(blockIds: string[]): void {
+    blockIds.forEach((blockId, position) => {
+      this.expandGroupOf(blockId);
+      const element = this.blockElements.get(blockId);
+      if (element === undefined) return;
+      element.classList.add('ed-flash');
+      if (position === 0) element.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    });
+  }
+
+  private run(action: () => void): void {
+    try {
+      action();
+    } catch (error) {
+      this.config.toasts.show({ message: describeError(error), kind: 'error' });
+    }
+  }
+}
+
+/** Blocks side by side: static/document.css gives the row equal columns. */
+function rowShell(blockElements: HTMLElement[]): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'cd-row';
+  row.append(...blockElements);
+  return row;
+}
+
+function blockShell(blockId: string): HTMLElement {
+  const element = document.createElement('div');
+  element.className = 'cd-block ed-block';
+  element.dataset.blockId = blockId;
+  return element;
+}
+
+/**
+ * A rendered block shown collapsed — about its first lines, fading out (see static/editor.css) — or
+ * whole, with its collapse tool saying which one it does next. The tool is changed in place, so it
+ * keeps the keyboard focus a redraw would take away.
+ */
+function showCollapsed(state: { element: HTMLElement; tool: HTMLButtonElement; collapsed: boolean }): void {
+  const next = state.collapsed ? EXPAND_TOOL : COLLAPSE_TOOL;
+  state.element.classList.toggle(COLLAPSED_CLASS, state.collapsed);
+  state.tool.textContent = next.label;
+  state.tool.title = next.title;
+  state.tool.setAttribute('aria-label', next.title);
+  state.tool.setAttribute('aria-expanded', String(!state.collapsed));
+}
+
+/** A group shown collapsed — its first block's first lines, the rest out of sight — or whole. */
+function showGroupCollapsed(state: { section: HTMLElement; tool: HTMLButtonElement; collapsed: boolean }): void {
+  const next = state.collapsed ? EXPAND_GROUP_TOOL : COLLAPSE_GROUP_TOOL;
+  state.section.classList.toggle(GROUP_COLLAPSED_CLASS, state.collapsed);
+  state.tool.textContent = next.label;
+  state.tool.title = next.title;
+  state.tool.setAttribute('aria-label', next.title);
+  state.tool.setAttribute('aria-expanded', String(!state.collapsed));
+}
+
+/**
+ * Where the block at `index` may go (see `moveBlock`). Its row moves inside its group, or in no group
+ * past whole units. It can sit beside the block before it when both are in one group, and group
+ * with the unit below from the last block of its own unit.
+ */
+function blockPlace(doc: Doc, index: number): BlockPlace {
+  const block = doc.blocks[index];
+  if (block === undefined) throw new Error(`document "${doc.id}" has no block at ${String(index)}`);
+  const previous = doc.blocks[index - 1];
+  const rows = blockRows(doc.blocks);
+  const row = rows[runIndexAt(rows, index)];
+  const units = blockUnits(doc.blocks);
+  const unitIndex = runIndexAt(units, index);
+  const unit = units[unitIndex];
+  if (row === undefined || unit === undefined) throw new Error(`document "${doc.id}" has no block at ${String(index)}`);
+  const movable = block.groupId === null ? units : groupRows(doc.blocks, block.groupId);
+  const movableIndex = runIndexAt(movable, index);
+  return {
+    canMoveUp: movableIndex > 0,
+    canMoveDown: movableIndex < movable.length - 1,
+    inRow: row.end > row.start,
+    canMoveLeft: index > row.start,
+    canMoveRight: index < row.end,
+    canSitBeside: previous !== undefined && previous.groupId === block.groupId,
+    canGroupWithNext: index === unit.end && unitIndex < units.length - 1,
+  };
+}
+
+function toolButton(spec: { label: string; title: string; enabled: boolean; run: () => void }): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'ed-tool';
+  button.textContent = spec.label;
+  button.title = spec.title;
+  button.setAttribute('aria-label', spec.title);
+  button.disabled = !spec.enabled;
+  button.addEventListener('click', spec.run);
+  return button;
+}
+
+/** Fills a `.cd-content` element with the rendered markdown, or with a note when there is none. */
+function paint(target: HTMLElement, markdown: string): void {
+  if (markdown.trim().length === 0) {
+    const note = document.createElement('p');
+    note.className = 'ed-block-empty';
+    note.textContent = EMPTY_BLOCK_TEXT;
+    target.replaceChildren(note);
+    return;
+  }
+  target.innerHTML = renderMarkdown(markdown);
+}
+
+function originCaption(block: Block): HTMLElement {
+  const caption = document.createElement('p');
+  caption.className = 'ed-origin';
+  if (block.origin.kind === 'manual') {
+    caption.textContent = 'Your text';
+    return caption;
+  }
+  const role = document.createElement('span');
+  role.className = 'ed-origin-role';
+  role.textContent = block.origin.role;
+  const title = block.origin.conversationTitle.trim();
+  const label = title.length === 0 ? block.origin.conversationUrl : title;
+  caption.append(role, document.createTextNode(' · '), conversationSource(block.origin.conversationUrl, label));
+  return caption;
+}
+
+/**
+ * The caption's link to the conversation. The URL comes from the stored workspace, which an imported
+ * file decides, so it is only turned into a link when it really is a web address: an empty one would
+ * resolve to this very page and open a second editor tab, and any other scheme has no business here.
+ */
+function conversationSource(conversationUrl: string, label: string): HTMLElement {
+  const web = webUrl(conversationUrl);
+  if (web === null) {
+    const plain = document.createElement('span');
+    plain.className = 'ed-origin-link';
+    plain.textContent = label;
+    return plain;
+  }
+  const link = document.createElement('a');
+  link.className = 'ed-origin-link';
+  link.href = web;
+  link.target = '_blank';
+  link.rel = 'noreferrer';
+  link.textContent = label;
+  return link;
+}
+
+function webUrl(candidate: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+  return parsed.href;
+}
+
+function growTextarea(area: HTMLTextAreaElement): void {
+  area.style.height = 'auto';
+  area.style.height = `${area.scrollHeight}px`;
+}

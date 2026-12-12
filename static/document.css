@@ -1,0 +1,445 @@
+/*
+ * Look of a rendered document: the editor's block previews, the standalone HTML export and print
+ * all load this file. It styles only the `.cd-*` classes that src/render/document.ts and
+ * src/render/markdown.ts emit, so it can sit beside the editor's own chrome without touching it.
+ *
+ * KaTeX's stylesheet is NOT repeated here; the build writes it to dist/katex-embedded.css, and the
+ * export inlines that file next to this one. Only the layout of `.katex-display` is adjusted below.
+ *
+ * Theme: every colour, and which copy of a picture drawn in currentColor is shown, comes from a
+ * `--cd-*` property. The light palette is the one declared on `:root`, and the night palette
+ * replaces it when the root element carries `data-theme="dark"`, or `data-theme="system"` while
+ * the OS asks for dark. Both of those rules sit inside `@media screen`, which is what makes print
+ * always light — on paper the light palette is the only one in force. src/editor/theme.ts writes
+ * the attribute in the editor; an exported file ships `system`.
+ */
+
+:root {
+  /* Light palette: in force unless one of the two `@media screen` rules below swaps it out. */
+  --cd-page: #ffffff;
+  --cd-surface: #ffffff;
+  --cd-text: #1a1a1a;
+  --cd-heading: #111111;
+  --cd-muted: #555555;
+  --cd-link: #15489c;
+  --cd-rule: #d8d8d8;
+  --cd-quote-bar: #d0d0d0;
+  --cd-code-border: #e2e2e2;
+  --cd-code-bg: #f6f6f6;
+  --cd-pre-bg: #f8f8f8;
+  --cd-head-cell-bg: #f3f3f3;
+  --cd-error-text: #8a1c1c;
+  --cd-error-bg: #fdf0f0;
+  --cd-error-border: #efc9c9;
+  /* A picture can be black on a transparent canvas, so on screen it keeps a sheet of paper under
+     it. See `.cd-content img`, the one rule that puts it there. */
+  --cd-image-paper: transparent;
+
+  /* Night palette: the values the two rules below put into the properties above. */
+  --cd-night-page: #14161a;
+  --cd-night-surface: #1b1e24;
+  --cd-night-text: #e3e5e9;
+  --cd-night-heading: #f1f3f6;
+  --cd-night-muted: #9aa2ae;
+  --cd-night-link: #8ab4f8;
+  --cd-night-rule: #343a43;
+  --cd-night-quote-bar: #3f4651;
+  --cd-night-code-border: #2f353d;
+  --cd-night-code-bg: #22262c;
+  --cd-night-pre-bg: #1e2228;
+  --cd-night-head-cell-bg: #23282f;
+  --cd-night-error-text: #ffb4ab;
+  --cd-night-error-bg: #3b2224;
+  --cd-night-error-border: #5d3034;
+  --cd-night-image-paper: #f4f5f6;
+
+  /* Which copy of a picture drawn in currentColor is on screen (see `.cd-content img.cd-night-ink`):
+     the light-ink copy here and on paper, the night-ink copy under the night palette. */
+  --cd-light-ink-display: inline;
+  --cd-night-ink-display: none;
+
+  color-scheme: light;
+  background: var(--cd-page);
+}
+
+/* Night, chosen for this page. */
+@media screen {
+  :root[data-theme="dark"] {
+    --cd-page: var(--cd-night-page);
+    --cd-surface: var(--cd-night-surface);
+    --cd-text: var(--cd-night-text);
+    --cd-heading: var(--cd-night-heading);
+    --cd-muted: var(--cd-night-muted);
+    --cd-link: var(--cd-night-link);
+    --cd-rule: var(--cd-night-rule);
+    --cd-quote-bar: var(--cd-night-quote-bar);
+    --cd-code-border: var(--cd-night-code-border);
+    --cd-code-bg: var(--cd-night-code-bg);
+    --cd-pre-bg: var(--cd-night-pre-bg);
+    --cd-head-cell-bg: var(--cd-night-head-cell-bg);
+    --cd-error-text: var(--cd-night-error-text);
+    --cd-error-bg: var(--cd-night-error-bg);
+    --cd-error-border: var(--cd-night-error-border);
+    --cd-image-paper: var(--cd-night-image-paper);
+    --cd-light-ink-display: none;
+    --cd-night-ink-display: inline;
+    color-scheme: dark;
+  }
+}
+
+/* Night, because the OS asks for it and this page follows the OS. */
+@media screen and (prefers-color-scheme: dark) {
+  :root[data-theme="system"] {
+    --cd-page: var(--cd-night-page);
+    --cd-surface: var(--cd-night-surface);
+    --cd-text: var(--cd-night-text);
+    --cd-heading: var(--cd-night-heading);
+    --cd-muted: var(--cd-night-muted);
+    --cd-link: var(--cd-night-link);
+    --cd-rule: var(--cd-night-rule);
+    --cd-quote-bar: var(--cd-night-quote-bar);
+    --cd-code-border: var(--cd-night-code-border);
+    --cd-code-bg: var(--cd-night-code-bg);
+    --cd-pre-bg: var(--cd-night-pre-bg);
+    --cd-head-cell-bg: var(--cd-night-head-cell-bg);
+    --cd-error-text: var(--cd-night-error-text);
+    --cd-error-bg: var(--cd-night-error-bg);
+    --cd-error-border: var(--cd-night-error-border);
+    --cd-image-paper: var(--cd-night-image-paper);
+    --cd-light-ink-display: none;
+    --cd-night-ink-display: inline;
+    color-scheme: dark;
+  }
+}
+
+/* Settings → Document width (DOCUMENT_WIDTHS in src/model.ts): how wide the column of text is on
+   screen. The editor names the width on its document area, an exported file on its <body>; on
+   paper the page decides (see the print rules below). */
+[data-doc-width="narrow"] {
+  --cd-doc-width: 36rem;
+}
+
+[data-doc-width="normal"] {
+  --cd-doc-width: 46rem;
+}
+
+[data-doc-width="wide"] {
+  --cd-doc-width: 60rem;
+}
+
+[data-doc-width="extra-wide"] {
+  --cd-doc-width: 76rem;
+}
+
+[data-doc-width="full"] {
+  --cd-doc-width: none;
+}
+
+.cd-doc {
+  max-width: var(--cd-doc-width);
+  margin: 0 auto;
+  color: var(--cd-text);
+  background: var(--cd-surface);
+}
+
+.cd-doc-title {
+  margin: 0 0 1.5rem;
+  font-family: ui-sans-serif, system-ui, "Segoe UI", Helvetica, Arial, sans-serif;
+  font-size: 1.9rem;
+  font-weight: 650;
+  line-height: 1.25;
+  color: var(--cd-heading);
+}
+
+.cd-block {
+  margin: 0 0 1.25rem;
+}
+
+/* Blocks side by side: equal columns, each as tall as its own content. */
+.cd-row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  column-gap: 1.5rem;
+  align-items: start;
+}
+
+.cd-content {
+  font-family: ui-sans-serif, system-ui, "Segoe UI", Helvetica, Arial, sans-serif;
+  font-size: 1rem;
+  line-height: 1.65;
+  color: var(--cd-text);
+  overflow-wrap: break-word;
+}
+
+.cd-content > :first-child {
+  margin-top: 0;
+}
+
+.cd-content > :last-child {
+  margin-bottom: 0;
+}
+
+.cd-content p {
+  margin: 0 0 0.9em;
+}
+
+.cd-content h1,
+.cd-content h2,
+.cd-content h3,
+.cd-content h4,
+.cd-content h5,
+.cd-content h6 {
+  margin: 1.6em 0 0.6em;
+  font-weight: 650;
+  line-height: 1.3;
+  color: var(--cd-heading);
+}
+
+.cd-content h1 {
+  font-size: 1.6rem;
+}
+
+.cd-content h2 {
+  font-size: 1.35rem;
+}
+
+.cd-content h3 {
+  font-size: 1.15rem;
+}
+
+.cd-content h4,
+.cd-content h5,
+.cd-content h6 {
+  font-size: 1rem;
+}
+
+.cd-content ul,
+.cd-content ol {
+  margin: 0 0 0.9em;
+  padding-left: 1.6em;
+}
+
+.cd-content li {
+  margin: 0.25em 0;
+}
+
+.cd-content li > ul,
+.cd-content li > ol {
+  margin-bottom: 0.25em;
+}
+
+.cd-content a {
+  color: var(--cd-link);
+  text-decoration: underline;
+}
+
+.cd-content hr {
+  height: 0;
+  margin: 1.6em 0;
+  border: 0;
+  border-top: 1px solid var(--cd-rule);
+}
+
+.cd-content img {
+  max-width: 100%;
+  height: auto;
+  /* A drawing — an `svg` block, or an image clipped from a page — is usually dark strokes on a
+     transparent canvas, so in night mode a picture keeps a light sheet under it and its strokes
+     stay visible; only the night-ink copy below does without. In light mode the sheet is
+     transparent (see --cd-image-paper). An opaque picture covers the sheet either way. */
+  background: var(--cd-image-paper);
+}
+
+/* A picture drawn in currentColor, as every ChatGPT diagram is, comes as two copies (see
+   src/render/markdown.ts): one whose currentColor is the initial black, for the light palette and
+   paper, and one painted in the night text colour. The palette puts one of them on screen. The
+   night-ink copy is drawn for the dark page, so it has no sheet under it. */
+.cd-content img.cd-light-ink {
+  display: var(--cd-light-ink-display);
+}
+
+.cd-content img.cd-night-ink {
+  display: var(--cd-night-ink-display);
+  background: transparent;
+}
+
+.cd-content blockquote {
+  margin: 0 0 0.9em;
+  padding: 0.1em 0 0.1em 1em;
+  border-left: 3px solid var(--cd-quote-bar);
+  color: var(--cd-muted);
+}
+
+.cd-content code {
+  font-family: ui-monospace, "SFMono-Regular", "Cascadia Mono", Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+.cd-content :not(pre) > code {
+  padding: 0.12em 0.32em;
+  border: 1px solid var(--cd-code-border);
+  border-radius: 0.25em;
+  background: var(--cd-code-bg);
+}
+
+.cd-content pre {
+  margin: 0 0 0.9em;
+  padding: 0.75em 0.9em;
+  border: 1px solid var(--cd-code-border);
+  border-radius: 0.4em;
+  background: var(--cd-pre-bg);
+  overflow-x: auto;
+  white-space: pre;
+  tab-size: 2;
+}
+
+.cd-content pre > code {
+  padding: 0;
+  border: 0;
+  background: none;
+  white-space: inherit;
+}
+
+.cd-content table {
+  margin: 0 0 1em;
+  border-collapse: collapse;
+  font-size: 0.95em;
+}
+
+.cd-content th,
+.cd-content td {
+  padding: 0.4em 0.7em;
+  border: 1px solid var(--cd-rule);
+  text-align: left;
+  vertical-align: top;
+}
+
+.cd-content thead th {
+  background: var(--cd-head-cell-bg);
+  font-weight: 650;
+}
+
+/* Long display math scrolls sideways instead of widening the page. */
+.cd-content .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.2em 0;
+}
+
+.cd-svg {
+  margin: 0 0 1em;
+}
+
+.cd-svg-source {
+  margin-top: 0.4em;
+  font-size: 0.85em;
+  color: var(--cd-muted);
+}
+
+.cd-svg-source > summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.cd-svg-source pre {
+  margin: 0.4em 0 0;
+}
+
+.cd-math-error,
+.cd-svg-error {
+  font-family: ui-monospace, "SFMono-Regular", "Cascadia Mono", Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  color: var(--cd-error-text);
+  background: var(--cd-error-bg);
+  border: 1px solid var(--cd-error-border);
+  border-radius: 0.25em;
+}
+
+.cd-math-error {
+  padding: 0.05em 0.3em;
+}
+
+.cd-svg-error {
+  margin: 0 0 0.4em;
+  padding: 0.4em 0.6em;
+}
+
+/* Table of contents of an export that holds more than one document. */
+.cd-toc {
+  max-width: var(--cd-doc-width);
+  margin: 0 auto 2.5rem;
+  font-family: ui-sans-serif, system-ui, "Segoe UI", Helvetica, Arial, sans-serif;
+  color: var(--cd-text);
+}
+
+.cd-toc a {
+  color: var(--cd-link);
+}
+
+.cd-toc-title {
+  margin: 0 0 0.6rem;
+  font-size: 1.1rem;
+  font-weight: 650;
+}
+
+.cd-toc-list {
+  margin: 0;
+  padding-left: 1.4em;
+  line-height: 1.6;
+}
+
+@page {
+  margin: 18mm 16mm;
+}
+
+@media print {
+  .cd-doc,
+  .cd-toc {
+    max-width: none;
+    margin: 0;
+  }
+
+  /* The night palette is screen-only, so paper already has the light one; links print as text. */
+  .cd-content a,
+  .cd-toc a {
+    color: var(--cd-text);
+  }
+
+  /* The code behind a picture is for editing, not for the printed page. */
+  .cd-svg-source {
+    display: none;
+  }
+
+  /* Nothing to scroll on paper: let wide math and long code lines be seen. */
+  .cd-content .katex-display {
+    overflow: visible;
+  }
+
+  .cd-content pre {
+    overflow: visible;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+  }
+
+  .cd-content .katex-display,
+  .cd-svg,
+  .cd-content pre,
+  .cd-content tr,
+  .cd-content img {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .cd-content h1,
+  .cd-content h2,
+  .cd-content h3 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .cd-doc + .cd-doc {
+    break-before: page;
+    page-break-before: always;
+  }
+}

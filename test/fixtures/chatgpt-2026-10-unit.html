@@ -1,0 +1,37 @@
+<!--
+  Synthetic turn in the markup ChatGPT moved to around 2026-10: search-unit wrappers instead of
+  `data-message-author-role`, `[data-markdown-text-style]` bodies (several per reply), `data-math-source`
+  raw TeX, `[data-code-block]` roots with `[data-code-block-controls]` headers, a CodeMirror 6 viewer
+  with one `.cm-line` div per line, a citation pill, a `data-markdown-copy="exclude"` subtree and an
+  icon image.
+
+  Every <span data-tex="…" data-display="…"> is replaced by real KaTeX output before the test runs.
+-->
+<div data-turn-key="turn-4">
+  <div data-chatgpt-search-unit-key="turn-4:0:user" data-chatgpt-search-message-ids="u-991">
+    <div data-user-message-bubble class="user-message-bubble-color relative rounded-3xl px-5 py-2.5"><div class="whitespace-pre-wrap">Show me the norm and the loop.</div></div>
+  </div>
+  <div data-chatgpt-search-unit-key="turn-4:2:assistant" data-chatgpt-search-message-ids="a-992 a-993">
+    <h4 data-conversation-role="assistant" class="sr-only">ChatGPT said:</h4>
+    <div data-markdown-text-style="assistant-message">
+      <p>The bound <span data-d-component="math" data-math-source="\( \|x\|_2 \le 1 \)"><span data-tex="\|x\|_2 \le 1" data-display="false"></span></span> holds, as shown here:</p>
+      <div data-d-component="math" data-math-source="\[ \sum_{i=1}^n x_i^2 \le 1 \]"><span data-tex="\sum_{i=1}^n x_i^2 \le 1" data-display="true"></span></div>
+      <div data-markdown-copy="exclude">Thought for 8s</div>
+      <p>See <a data-testid="chatgpt-citation" aria-label="example.com, Worked example">1</a> for details.</p>
+    </div>
+    <div data-markdown-text-style="assistant-message">
+      <div data-code-block data-markdown-copy="code-block">
+        <div data-code-block-controls><div>Python</div><button aria-label="Copy">Copy</button><button aria-label="Run code">Run code</button></div>
+        <div data-code-block-source><code>for x in bids:
+    print(x)
+</code></div>
+      </div>
+      <p>and the CodeMirror variant:</p>
+      <div data-code-block>
+        <div data-code-block-controls><span>Edit</span><span>Wrap</span><span>javascript</span><button aria-label="Copy">Copy</button></div>
+        <div class="cm-editor"><div class="cm-scroller"><div class="cm-content" role="textbox"><div class="cm-line"><span class="&#x3cf;11">const</span> a = <span class="&#x3cf;13">1</span>;</div><div class="cm-line"><br></div><div class="cm-line">console.log(a);</div></div></div></div>
+      </div>
+      <p><img class="prose-icon size-4" src="https://cdn.example.com/icon.png" alt="icon"><img src="https://cdn.example.com/chart.png" alt="Chart of bids"></p>
+    </div>
+  </div>
+</div>
