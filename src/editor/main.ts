@@ -307,6 +307,8 @@ function queryPage(): EditorPage {
       exportButton: requireElement('ed-export', HTMLButtonElement),
       exportMenu: requireElement('ed-export-menu', HTMLDivElement),
       exportDocHtmlButton: requireElement('ed-export-doc-html', HTMLButtonElement),
+      exportDocMarkdownButton: requireElement('ed-export-doc-markdown', HTMLButtonElement),
+      exportDocLatexButton: requireElement('ed-export-doc-latex', HTMLButtonElement),
       exportAllHtmlButton: requireElement('ed-export-all-html', HTMLButtonElement),
       exportAllZipButton: requireElement('ed-export-all-zip', HTMLButtonElement),
       importButton: requireElement('ed-import', HTMLButtonElement),

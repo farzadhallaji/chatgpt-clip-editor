@@ -1411,7 +1411,162 @@ describe('the open tabs drawer', () => {
   });
 });
 
+describe('copying a block', () => {
+  async function bootWithClips(texts: string[]): Promise<void> {
+    const stored: Record<string, unknown> = {};
+    texts.forEach((text, at) => {
+      stored[`${CLIP_KEY_PREFIX}clip-${String(at)}`] = assistantClip({
+        id: `clip-${String(at)}`,
+        markdown: text,
+        capturedAt: `2026-03-01T10:00:0${String(at)}.000Z`,
+      });
+    });
+    await boot({ lockAvailable: true, stored });
+    await vi.waitFor(() => expect(blocks()).toHaveLength(texts.length));
+  }
+
+  /** The clipboard as the page sees it: every text it was given, or a refusal. */
+  function fakeClipboard(refusal: string | null): string[] {
+    const written: string[] = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: (text: string): Promise<void> => {
+          if (refusal !== null) return Promise.reject(new Error(refusal));
+          written.push(text);
+          return Promise.resolve();
+        },
+      },
+    });
+    return written;
+  }
+
+  function copyTool(block: HTMLElement): HTMLButtonElement {
+    const button = block.querySelector<HTMLButtonElement>('button[title="Copy this block"]');
+    if (button === null) throw new Error('the block has no copy tool');
+    return button;
+  }
+
+  function copyMenu(block: HTMLElement): HTMLElement {
+    const menu = block.querySelector<HTMLElement>('.ed-copy-menu');
+    if (menu === null) throw new Error('the block has no copy menu');
+    return menu;
+  }
+
+  function copyItem(block: HTMLElement, label: string): HTMLButtonElement {
+    const item = [...copyMenu(block).querySelectorAll<HTMLButtonElement>('button')].find((candidate) => candidate.textContent === label);
+    if (item === undefined) throw new Error(`the copy menu has no "${label}"`);
+    return item;
+  }
+
+  it('opens a menu of Markdown and LaTeX, and copies the Markdown the block holds', async () => {
+    const written = fakeClipboard(null);
+    await bootWithClips(['Let $x^2$ be **big**']);
+    const block = blocks()[0];
+    if (block === undefined) throw new Error('no block');
+
+    expect(copyMenu(block).hidden).toBe(true);
+    copyTool(block).click();
+    expect(copyMenu(block).hidden).toBe(false);
+    expect(copyTool(block).getAttribute('aria-expanded')).toBe('true');
+    expect([...copyMenu(block).querySelectorAll('button')].map((item) => item.textContent)).toEqual(['Copy as Markdown', 'Copy as LaTeX']);
+
+    copyItem(block, 'Copy as Markdown').click();
+    await vi.waitFor(() => expect(written).toEqual(['Let $x^2$ be **big**']));
+    expect(toastTexts()).toContain('Copied as Markdown');
+    expect(copyMenu(block).hidden).toBe(true);
+    expect(copyTool(block).getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('copies the LaTeX of the block and names the characters pdfLaTeX cannot typeset', async () => {
+    const written = fakeClipboard(null);
+    await bootWithClips(['## Result\n\nLet $α ≤ 1$ hold 😀']);
+    const block = blocks()[0];
+    if (block === undefined) throw new Error('no block');
+
+    copyTool(block).click();
+    copyItem(block, 'Copy as LaTeX').click();
+    await vi.waitFor(() => expect(written).toEqual(['\\section*{Result}\n\nLet $\\alpha \\leq 1$ hold [U+1F600]\n']));
+    expect(toastTexts()).toContain(
+      'Copied as LaTeX. pdfLaTeX cannot typeset 😀 (U+1F600), so the LaTeX writes it as its code, like [U+1F600]',
+    );
+  });
+
+  it('closes the menu on Escape, on a click elsewhere and when another block\'s menu opens', async () => {
+    fakeClipboard(null);
+    await bootWithClips(['one', 'two']);
+    const [first, second] = blocks();
+    if (first === undefined || second === undefined) throw new Error('no blocks');
+
+    copyTool(first).click();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(copyMenu(first).hidden).toBe(true);
+    expect(document.activeElement).toBe(copyTool(first));
+
+    copyTool(first).click();
+    element('ed-doc-area', HTMLDivElement).click();
+    expect(copyMenu(first).hidden).toBe(true);
+
+    copyTool(first).click();
+    copyTool(second).click();
+    expect(copyMenu(first).hidden).toBe(true);
+    expect(copyMenu(second).hidden).toBe(false);
+    copyTool(second).click();
+    expect(copyMenu(second).hidden).toBe(true);
+  });
+
+  it('says so when the clipboard refuses the text', async () => {
+    fakeClipboard('Document is not focused.');
+    await bootWithClips(['one']);
+    const block = blocks()[0];
+    if (block === undefined) throw new Error('no block');
+
+    copyTool(block).click();
+    copyItem(block, 'Copy as Markdown').click();
+    await vi.waitFor(() => expect(toastTexts()).toContain('Document is not focused.'));
+  });
+});
+
 describe('export, import and print', () => {
+  it('downloads the active document as one Markdown file', async () => {
+    await boot({
+      lockAvailable: true,
+      stored: {
+        [`${CLIP_KEY_PREFIX}clip-4`]: assistantClip({ id: 'clip-4', markdown: 'first $x$', capturedAt: '2026-03-01T10:00:00.000Z' }),
+        [`${CLIP_KEY_PREFIX}clip-5`]: assistantClip({ id: 'clip-5', markdown: 'second', capturedAt: '2026-03-01T10:00:01.000Z' }),
+      },
+    });
+    await vi.waitFor(() => expect(blocks()).toHaveLength(2));
+
+    element('ed-export', HTMLButtonElement).click();
+    element('ed-export-doc-markdown', HTMLButtonElement).click();
+    await vi.waitFor(() => expect(harness.downloads).toHaveLength(1));
+
+    expect(harness.downloads[0]?.fileName).toBe('Clips.md');
+    expect(await harness.downloads[0]?.blob.text()).toBe('# Clips\n\nfirst $x$\n\nsecond\n');
+    expect(element('ed-export-menu', HTMLDivElement).hidden).toBe(true);
+  });
+
+  it('downloads a document without pictures as one .tex file, naming what pdfLaTeX cannot typeset', async () => {
+    await boot({
+      lockAvailable: true,
+      stored: {
+        [`${CLIP_KEY_PREFIX}clip-4`]: assistantClip({ id: 'clip-4', markdown: 'Let $x$ be ✨', capturedAt: '2026-03-01T10:00:00.000Z' }),
+      },
+    });
+    await vi.waitFor(() => expect(blocks()).toHaveLength(1));
+
+    element('ed-export', HTMLButtonElement).click();
+    element('ed-export-doc-latex', HTMLButtonElement).click();
+    await vi.waitFor(() => expect(harness.downloads).toHaveLength(1));
+
+    expect(harness.downloads[0]?.fileName).toBe('Clips.tex');
+    const latex = await harness.downloads[0]?.blob.text();
+    expect(latex).toContain('\\title{Clips}');
+    expect(latex).toContain('\\maketitle\n\nLet $x$ be [U+2728]\n\n\\end{document}\n');
+    expect(toastTexts()).toContain('pdfLaTeX cannot typeset ✨ (U+2728), so the LaTeX writes it as its code, like [U+2728]');
+  });
+
   it('downloads the active document as one HTML file that carries its data', async () => {
     await boot({
       lockAvailable: true,

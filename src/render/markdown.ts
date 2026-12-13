@@ -121,9 +121,10 @@ const MAX_WIDTH_PERCENT = 100;
 /** The attribute that numbers a picture inside its block, for the editor's resize handle. */
 export const PICTURE_NUMBER_ATTRIBUTE = 'data-cd-picture';
 
-const TOKEN_MATH_INLINE = 'cd_math_inline';
-const TOKEN_MATH_DISPLAY = 'cd_math_display';
-const TOKEN_SVG = 'cd_svg';
+/** The token types of our own rules, for the other writers of the same parse (see ./latex.ts). */
+export const TOKEN_MATH_INLINE = 'cd_math_inline';
+export const TOKEN_MATH_DISPLAY = 'cd_math_display';
+export const TOKEN_SVG = 'cd_svg';
 
 const CHAR_DOLLAR = 0x24;
 const CHAR_BACKSLASH = 0x5c;
@@ -197,6 +198,34 @@ export function renderMarkdown(markdown: string): string {
     pictureMarks.set(picture.token, { number, widthPercent: pictureWidth(picture) });
   });
   return DOMPurify.sanitize(md.renderer.render(tokens, md.options, env), SANITIZE_CONFIG);
+}
+
+/**
+ * One block's tokens, as `renderMarkdown` parses them, and the width `{width=NN%}` gives each of its
+ * pictures — an image, an SVG fence or a raw SVG block — or null for its natural size.
+ */
+export type ParsedMarkdown = { tokens: Token[]; pictureWidths: ReadonlyMap<Token, number | null> };
+
+export function parseMarkdown(markdown: string): ParsedMarkdown {
+  const tokens = md.parse(markdown, {});
+  return { tokens, pictureWidths: new Map(collectPictures(tokens).map((picture) => [picture.token, pictureWidth(picture)])) };
+}
+
+/**
+ * What an image is drawn from in the light theme and on paper, given its `src`: a ChatGPT diagram
+ * without the colour ChatGPT baked into it, any other picture as it is.
+ */
+export function lightPictureSource(src: string): string {
+  return svgPictureSources(src).light;
+}
+
+/**
+ * The light-theme picture of the SVG drawing `source` (an SVG fence's or a raw SVG block's), as a
+ * `data:` URL, or null when it is not an SVG document the XML parser accepts.
+ */
+export function svgDrawingSource(source: string): string | null {
+  const svg = preparedSvg(source.trim());
+  return 'problem' in svg ? null : dataUri(svg.prepared);
 }
 
 /**
@@ -403,7 +432,7 @@ function fenceLanguage(token: Token): string {
 }
 
 /** A fence is drawn as SVG when it says so or when what it holds is an SVG document. */
-function fenceIsSvg(token: Token): boolean {
+export function fenceIsSvg(token: Token): boolean {
   return fenceLanguage(token) === 'svg' || locateSvgRoot(token.content.trim()) !== null;
 }
 
@@ -642,11 +671,9 @@ function svgBlock(state: StateBlock, startLine: number, endLine: number, silent:
 
 function renderSvg(source: string, mark: PictureMark): string {
   const text = source.trim();
-  const rootStart = locateSvgRoot(text);
-  if (rootStart === null) return svgErrorHtml('it has no <svg> root element', text);
-  const prepared = withNamespaces(text, rootStart);
-  const problem = parseProblem(prepared);
-  if (problem !== null) return svgErrorHtml(problem, text);
+  const svg = preparedSvg(text);
+  if ('problem' in svg) return svgErrorHtml(svg.problem, text);
+  const prepared = svg.prepared;
   const night = withInkColor(prepared, NIGHT_TEXT_INK);
   const sized = ` ${PICTURE_NUMBER_ATTRIBUTE}="${String(mark.number)}"${mark.widthPercent === null ? '' : ` style="${widthStyle(mark.widthPercent)}"`}`;
   const pictures =
@@ -664,6 +691,15 @@ function renderSvg(source: string, mark: PictureMark): string {
     '</details>',
     '</figure>',
   ].join('');
+}
+
+/** `text` with the namespaces an `<img>` needs, or what keeps it from being an SVG document. */
+function preparedSvg(text: string): { prepared: string } | { problem: string } {
+  const rootStart = locateSvgRoot(text);
+  if (rootStart === null) return { problem: 'it has no <svg> root element' };
+  const prepared = withNamespaces(text, rootStart);
+  const problem = parseProblem(prepared);
+  return problem === null ? { prepared } : { problem };
 }
 
 function svgErrorHtml(problem: string, source: string): string {

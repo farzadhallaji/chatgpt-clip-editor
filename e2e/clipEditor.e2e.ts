@@ -7,7 +7,8 @@
  *      shape (legacy and 2026-10);
  *   2. the "From open tabs" drawer, editing a block and reloading the editor;
  *   3. export (document HTML, everything HTML, everything ZIP), the exported file opened offline
- *      from file://, importing both files back, and print;
+ *      from file://, importing both files back, and print; then copying a block as Markdown and as
+ *      LaTeX, and the document exported as Markdown and as LaTeX in a ZIP with its picture files;
  *   4. the order of the blocks a selection across two messages produces;
  *   5. a second editor tab;
  *   6. the Night theme — in the editor across a reload (the choice in force at the first painted
@@ -29,7 +30,7 @@
 
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import JSZip from 'jszip';
 import {
   LAYOUT_BLOCKS_DISPLAY_TEX,
@@ -84,6 +85,8 @@ const THIRD_BLOCK_TEXT = 'A third block, outside the group.';
 /** A 1×1 PNG: the picture pasted, picked and pasted again in step f4. */
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 const PNG_DATA_URL = `data:image/png;base64,${PNG_BASE64}`;
+/** A 3×2 GIF: a picture LaTeX cannot include as it is, drawn into a PNG of its own size in step i. */
+const GIF_DATA_URL = 'data:image/gif;base64,R0lGODdhAwACAIEAACh4yAAAAAAAAAAAACwAAAAAAwACAAAIBgABCBwYEAA7';
 
 const TEX_ANNOTATION = 'annotation[encoding="application/x-tex"]';
 const OVERLAY_BUTTON = '#chatgpt-clip-editor-overlay .cde-button';
@@ -139,7 +142,11 @@ const exported = {
   allHtml: `${DOWNLOAD_DIR}/everything.html`,
   allZip: `${DOWNLOAD_DIR}/everything.zip`,
   nightHtml: `${DOWNLOAD_DIR}/exported-while-on-night.html`,
+  markdown: `${DOWNLOAD_DIR}/document.md`,
+  latexZip: `${DOWNLOAD_DIR}/document-latex.zip`,
 };
+/** Where step i unpacks the LaTeX export, ready for pdflatex. */
+const LATEX_DIR = `${ARTIFACT_ROOT}/latex`;
 
 /**
  * How bright a colour has to be to count as light, and how dark to count as dark, on the 0 (black)
@@ -849,6 +856,109 @@ test('transfer: export, offline rendering, import and print', async () => {
     await offline.pdf({ path: `${ARTIFACT_ROOT}/h3-exported-document.pdf`, printBackground: true });
     expect(pdfSize(`${ARTIFACT_ROOT}/h3-exported-document.pdf`)).toBeGreaterThan(1024);
     await offline.close();
+  });
+
+  await test.step('i) a block copies as Markdown and as LaTeX; the document leaves as Markdown and as LaTeX with its pictures', async () => {
+    await run.context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    const clipped = editor.locator(BLOCKS).first();
+    const clippedMarkdown = (await storedWorkspace(editor)).docs[0]?.blocks[0]?.markdown;
+    if (clippedMarkdown === undefined) throw new Error('the document lost its clip');
+    const copyAs = async (format: 'Markdown' | 'LaTeX'): Promise<string> => {
+      await clipped.hover();
+      await clipped.getByRole('button', { name: 'Copy this block' }).click();
+      await clipped.getByRole('menuitem', { name: `Copy as ${format}` }).click();
+      await expect(editor.locator(EDITOR_TOAST, { hasText: `Copied as ${format}` })).toBeVisible();
+      return editor.evaluate(() => navigator.clipboard.readText());
+    };
+
+    expect(await copyAs('Markdown')).toBe(clippedMarkdown);
+    const copiedLatex = await copyAs('LaTeX');
+    expect(copiedLatex).toContain(`$${LEGACY_INLINE_TEX}$`);
+    expect(copiedLatex).toContain(`\\[\n${LEGACY_DISPLAY_TEX}\n\\]`);
+    expect(copiedLatex).toContain('\\begin{alltt}\ndef rank(bids):\n    return sorted(bids)\n\\end{alltt}');
+    expect(copiedLatex).toContain('\\includegraphics[width=0.198\\linewidth]{pictures/picture-1.png}');
+    expect(copiedLatex).not.toContain('\\documentclass');
+    await expect(
+      editor.locator(EDITOR_TOAST, { hasText: 'Its picture, pictures/picture-1.png, comes as a file with Export → This document (LaTeX)' }),
+    ).toBeVisible();
+
+    // Pictures beside the clip, a PNG at a set width and a GIF: picture files of their own, in a row.
+    const besideMarkdown = `![dot](${PNG_DATA_URL}){width=30%}\n\n![tile](${GIF_DATA_URL})`;
+    await editor.locator('#ed-add-text').click();
+    const dot = editor.locator(BLOCKS).nth(1);
+    await dot.locator('textarea.ed-source').fill(besideMarkdown);
+    await dot.getByRole('button', { name: 'Finish editing (Ctrl/Cmd+Enter or Esc)' }).click();
+    await dot.hover();
+    await dot.getByRole('button', { name: 'Put this block beside the one before it' }).click();
+    await expect(editor.locator('#ed-doc-area .cd-row')).toHaveCount(1);
+    await clipped.hover();
+    await clipped.getByRole('button', { name: 'Copy this block' }).click();
+    await editor.screenshot({ path: `${ARTIFACT_ROOT}/i1-copy-menu-row.png`, animations: 'disabled' });
+    await editor.keyboard.press('Escape');
+
+    expect(await downloadExport(editor, { menuItemId: 'ed-export-doc-markdown', saveAs: exported.markdown })).toBe(`${FIRST_DOC_TITLE}.md`);
+    expect(readFileSync(exported.markdown, 'utf8')).toBe(
+      `# ${FIRST_DOC_TITLE}\n\n${clippedMarkdown}\n\n${besideMarkdown}\n`,
+    );
+
+    expect(await downloadExport(editor, { menuItemId: 'ed-export-doc-latex', saveAs: exported.latexZip })).toBe(`${FIRST_DOC_TITLE}.zip`);
+    const zip = await new JSZip().loadAsync(readFileSync(exported.latexZip));
+    const entries = Object.keys(zip.files).filter((name) => !name.endsWith('/'));
+    expect(entries.sort()).toEqual([
+      `${FIRST_DOC_TITLE}.tex`,
+      'pictures/picture-1.png',
+      'pictures/picture-2.png',
+      'pictures/picture-3.png',
+    ]);
+    const tex = await zipEntryText(zip, `${FIRST_DOC_TITLE}.tex`);
+    expect(tex).toContain(`\\title{${FIRST_DOC_TITLE}}`);
+    expect(tex).toContain('\\begin{minipage}[t]{\\dimexpr(\\linewidth-1.5em*1)/2\\relax}');
+    expect(tex).toContain('\\includegraphics[width=0.3\\linewidth]{pictures/picture-2.png}');
+    expect(tex).toContain('\\includegraphics[width=0.005\\linewidth]{pictures/picture-3.png}');
+    // The drawing is drawn three times finer than its 120×80 on screen, the GIF at its own size; the
+    // pasted PNG is its own file.
+    const drawn = await zipEntryBytes(zip, 'pictures/picture-1.png');
+    expect([...drawn.slice(0, 8)]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    expect(pngSize(drawn)).toEqual({ width: 360, height: 240 });
+    expect(Buffer.from(await zipEntryBytes(zip, 'pictures/picture-2.png')).toString('base64')).toBe(PNG_BASE64);
+    expect(pngSize(await zipEntryBytes(zip, 'pictures/picture-3.png'))).toEqual({ width: 3, height: 2 });
+
+    mkdirSync(`${LATEX_DIR}/pictures`, { recursive: true });
+    for (const name of entries) writeFileSync(`${LATEX_DIR}/${name}`, await zipEntryBytes(zip, name));
+
+    // The menu of a short block reaches over the block below, whose tools come later in the page.
+    // While it is open it stays on top and in sight, also with the pointer and the focus elsewhere,
+    // or a click on it would land on a hidden tool of that block instead.
+    for (const text of ['One line.', 'Another line.']) {
+      await editor.locator('#ed-add-text').click();
+      const added = editor.locator(BLOCKS).last();
+      await added.locator('textarea.ed-source').fill(text);
+      await added.getByRole('button', { name: 'Finish editing (Ctrl/Cmd+Enter or Esc)' }).click();
+    }
+    const short = editor.locator(BLOCKS).nth(2);
+    await short.hover();
+    await short.getByRole('button', { name: 'Copy this block' }).click();
+    await editor.mouse.move(1, 1);
+    await editor.evaluate(() => {
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement) focused.blur();
+    });
+    await expect.poll(() => editor.evaluate(() => document.getAnimations().length)).toBe(0);
+    expect(
+      await editor.evaluate(() => {
+        const item = [...document.querySelectorAll('.ed-copy-menu:not([hidden]) [role="menuitem"]')].find(
+          (candidate) => candidate.textContent === 'Copy as LaTeX',
+        );
+        const tools = item?.closest('.ed-block-tools');
+        if (item === undefined || tools === null || tools === undefined) return 'no open copy menu';
+        const box = item.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return { hitsTheItem: hit === item, toolsOpacity: getComputedStyle(tools).opacity };
+      }),
+    ).toEqual({ hitsTheItem: true, toolsOpacity: '1' });
+    await short.getByRole('menuitem', { name: 'Copy as LaTeX' }).click();
+    await expect.poll(() => editor.evaluate(() => navigator.clipboard.readText())).toBe('One line.\n');
+    await expect(editor.locator(BLOCKS)).toHaveCount(4);
   });
 });
 
@@ -1766,6 +1876,18 @@ async function downloadExport(
   const download = await started;
   await download.saveAs(input.saveAs);
   return download.suggestedFilename();
+}
+
+async function zipEntryBytes(zip: JSZip, name: string): Promise<Uint8Array> {
+  const entry = zip.file(name);
+  if (entry === null) throw new Error(`the archive has no ${name}`);
+  return entry.async('uint8array');
+}
+
+/** A PNG's size, from its IHDR chunk: width and height as 4-byte big-endian numbers at 16 and 20. */
+function pngSize(bytes: Uint8Array): { width: number; height: number } {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return { width: view.getUint32(16), height: view.getUint32(20) };
 }
 
 async function zipEntryText(zip: JSZip, name: string): Promise<string> {

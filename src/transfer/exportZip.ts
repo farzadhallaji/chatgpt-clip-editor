@@ -1,11 +1,14 @@
 /**
- * ZIP export: `workspace.json` (the re-importable payload), one Markdown file per document under
- * `documents/`, and `workspace.html` (the same standalone file as the HTML export).
+ * The ZIP files the editor writes. The workspace export: `workspace.json` (the re-importable
+ * payload), one Markdown file per document under `documents/`, and `workspace.html` (the same
+ * standalone file as the HTML export). The LaTeX export of a document with pictures: its `.tex` file
+ * beside the picture files it includes.
  */
 
 import JSZip from 'jszip';
 import type { Doc, Workspace } from '../model';
 import { buildStandaloneHtml, safeFileName, type StandaloneHtmlInput } from './exportHtml';
+import { documentMarkdown } from './exportMarkdown';
 
 /** The input is that of the `workspace.html` inside the archive; `title` is its <title>. */
 export function buildZip(input: StandaloneHtmlInput): Promise<Blob> {
@@ -38,6 +41,10 @@ function documentFileName(doc: Doc, index: number): string {
   }
 }
 
-function documentMarkdown(doc: Doc): string {
-  return `${[`# ${doc.title}`, ...doc.blocks.map((block) => block.markdown)].join('\n\n')}\n`;
+/** A `.tex` file named `texFileName` and its pictures, each at the path the LaTeX includes it from. */
+export function buildLatexZip(input: { texFileName: string; latex: string; pictures: readonly { path: string; blob: Blob }[] }): Promise<Blob> {
+  const zip = new JSZip();
+  zip.file(input.texFileName, input.latex);
+  for (const picture of input.pictures) zip.file(picture.path, picture.blob);
+  return zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
 }

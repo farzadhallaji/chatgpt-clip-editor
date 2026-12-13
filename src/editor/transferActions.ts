@@ -4,15 +4,22 @@
  * Export and print both start by finishing an open edit, so what leaves the editor is what the user
  * last typed. The document's own CSS comes from the caller (the extension bundle) and is inlined by
  * the exporters, so every exported file renders and prints offline.
+ *
+ * The active document also leaves as Markdown (./exportMarkdown.ts) and as LaTeX for pdfLaTeX
+ * (src/render/latex.ts): a `.tex` file, or, when the document has pictures, a ZIP of the `.tex` file
+ * and the picture files it includes.
  */
 
 import { describeError } from '../errorText';
-import type { DocumentWidth } from '../model';
+import type { Doc, DocumentWidth } from '../model';
+import { documentLatexDraft, unsupportedCharactersNote } from '../render/latex';
 import type { ExportAssets } from '../transfer/exportHtml';
 import { buildStandaloneHtml, safeFileName } from '../transfer/exportHtml';
-import { buildZip } from '../transfer/exportZip';
+import { documentMarkdown } from '../transfer/exportMarkdown';
+import { buildLatexZip, buildZip } from '../transfer/exportZip';
 import { mergeWorkspaces, readWorkspaceFile } from '../transfer/importFile';
 import { downloadFile } from './download';
+import { finishLatex } from './latexOutput';
 import { installPopupMenu } from './popupMenu';
 import type { ToastHost } from './toast';
 import type { WorkspaceStore } from './workspaceStore';
@@ -21,6 +28,8 @@ export type TransferElements = {
   exportButton: HTMLButtonElement;
   exportMenu: HTMLElement;
   exportDocHtmlButton: HTMLButtonElement;
+  exportDocMarkdownButton: HTMLButtonElement;
+  exportDocLatexButton: HTMLButtonElement;
   exportAllHtmlButton: HTMLButtonElement;
   exportAllZipButton: HTMLButtonElement;
   importButton: HTMLButtonElement;
@@ -49,6 +58,8 @@ type TransferActionsConfig = {
 };
 
 const HTML_MIME = 'text/html;charset=utf-8';
+const MARKDOWN_MIME = 'text/markdown;charset=utf-8';
+const TEX_MIME = 'text/x-tex;charset=utf-8';
 const ZIP_MIME = 'application/zip';
 
 export function installTransferActions(config: TransferActionsConfig): void {
@@ -60,23 +71,63 @@ export function installTransferActions(config: TransferActionsConfig): void {
     config.toasts.show({ message: describeError(error), kind: 'error' });
   }
 
+  /** The name an export of `doc` is saved under, before its extension; null, said so, without a title. */
+  function fileStem(doc: Doc): string | null {
+    try {
+      return safeFileName(doc.title);
+    } catch {
+      config.toasts.show({ message: 'Give the document a title first', kind: 'error' });
+      return null;
+    }
+  }
+
   elements.exportDocHtmlButton.addEventListener('click', () => {
     menu.close();
     config.finishEditing();
     const doc = config.store.activeDoc();
-    let fileName: string;
-    try {
-      fileName = `${safeFileName(doc.title)}.html`;
-    } catch {
-      config.toasts.show({ message: 'Give the document a title first', kind: 'error' });
-      return;
-    }
+    const stem = fileStem(doc);
+    if (stem === null) return;
+    const fileName = `${stem}.html`;
     void (async () => {
       try {
         const assets = await config.loadAssets();
         const workspace = { ...config.store.getWorkspace(), docs: [doc], activeDocId: doc.id };
         const html = buildStandaloneHtml({ workspace, title: doc.title, assets, documentWidth: config.documentWidth() });
         downloadFile({ blob: new Blob([html], { type: HTML_MIME }), fileName });
+      } catch (error) {
+        report(error);
+      }
+    })();
+  });
+
+  elements.exportDocMarkdownButton.addEventListener('click', () => {
+    menu.close();
+    config.finishEditing();
+    const doc = config.store.activeDoc();
+    const stem = fileStem(doc);
+    if (stem === null) return;
+    downloadFile({ blob: new Blob([documentMarkdown(doc)], { type: MARKDOWN_MIME }), fileName: `${stem}.md` });
+  });
+
+  elements.exportDocLatexButton.addEventListener('click', () => {
+    menu.close();
+    config.finishEditing();
+    const doc = config.store.activeDoc();
+    const stem = fileStem(doc);
+    if (stem === null) return;
+    void (async () => {
+      try {
+        const { output, pictures } = await finishLatex(documentLatexDraft(doc));
+        const texFileName = `${stem}.tex`;
+        if (pictures.length === 0) {
+          downloadFile({ blob: new Blob([output.latex], { type: TEX_MIME }), fileName: texFileName });
+        } else {
+          const zip = await buildLatexZip({ texFileName, latex: output.latex, pictures });
+          downloadFile({ blob: new Blob([zip], { type: ZIP_MIME }), fileName: `${stem}.zip` });
+        }
+        if (output.unsupportedCharacters.length > 0) {
+          config.toasts.show({ message: unsupportedCharactersNote(output.unsupportedCharacters), kind: 'info' });
+        }
       } catch (error) {
         report(error);
       }

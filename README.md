@@ -24,7 +24,9 @@ to PDF.
 - **Lay out the document:** put blocks side by side in equal columns, group blocks into a framed
   section that moves and collapses as one, and choose how wide the text runs.
 - **Save it your way.** One HTML file that renders offline and can be imported again, a ZIP of
-  everything, or **Print / PDF**.
+  everything, a Markdown file, LaTeX for pdfLaTeX (with its pictures as files), or **Print / PDF**.
+- **Copy a block** as Markdown or as LaTeX from its copy tool, to paste into notes or a paper of
+  your own.
 - **Light and Night themes**, and a printed page that is always light.
 - **Local only.** No server, no account, no tracking: the only site the extension touches is
   `chatgpt.com`, unless you allow images from other sites in **Settings**.
@@ -135,9 +137,13 @@ open tabs** drawer offers a **Reload tab** button for it.
 - The sidebar switches documents, **New** adds one, **×** deletes one (never the last one, and with a
   confirmation). The title field names the active document; **+ Text block** adds a block of your
   own.
-- A block's hover tools are **▾** (collapse), **Edit**, **↑**, **↓**, **+** (insert a text block
-  below), **Beside**, **Group** and **Delete** (with an **Undo** toast). Double-clicking a block
-  edits it too.
+- A block's hover tools are **▾** (collapse), **Edit**, the copy tool (two overlapping squares),
+  **↑**, **↓**, **+** (insert a text block below), **Beside**, **Group** and **Delete** (with an
+  **Undo** toast). Double-clicking a block edits it too.
+- The copy tool opens **Copy as Markdown** (the block's source, as you would edit it) and **Copy as
+  LaTeX** (the block as LaTeX for pdfLaTeX, without a preamble; see
+  [LaTeX](#latex)). A block with pictures copies the `\includegraphics` lines that name them; the
+  picture files themselves come with **Export → This document (LaTeX)**, under the same names.
   **Ctrl/Cmd+Enter**, **Esc** or **Done** finishes. Typing is saved after a short pause, and
   finishing saves as well.
 - **Pictures:** while a block is being edited, paste a picture into its source (**Ctrl/Cmd+V**),
@@ -200,6 +206,8 @@ captured message stays a bracket: the capture escapes its `]` (as `\]`), so pros
 | Export | What you get |
 | --- | --- |
 | This document (HTML) | One file for the active document, named after its title. |
+| This document (Markdown) | `<title>.md`: the title as a heading, then every block's source, pictures as `data:` pictures. |
+| This document (LaTeX) | `<title>.tex` for pdfLaTeX; with pictures, `<title>.zip` holding the `.tex` and `pictures/picture-N.png` (or `.jpg`) beside it, ready to compile or upload to Overleaf. |
 | Everything (HTML) | `chatgpt-clips-<YYYY-MM-DD>.html` with every document, and a table of contents when there is more than one. |
 | Everything (ZIP) | `chatgpt-clips-<YYYY-MM-DD>.zip`: `workspace.json`, `documents/NN-<title>.md`, `workspace.html`. |
 
@@ -214,6 +222,25 @@ captured message stays a bracket: the capture escapes its `]` (as `\]`), so pros
   fresh one, so importing the same file twice gives two copies.
 - **Print / PDF** prints the active document alone, with its title as the tab title and every piece
   of editor chrome hidden; choose **Save as PDF** in the print dialog.
+
+### LaTeX
+
+The LaTeX export and **Copy as LaTeX** write what pdfLaTeX compiles as it is: an `article` on A4,
+11 pt, 25 mm margins, with its preamble of standard TeX Live packages.
+
+- Formulas are written as typed, so their TeX is yours to keep; `\N`, `\R` and `\Z`, which KaTeX
+  knows and LaTeX does not, are defined in the preamble. A display that is already an `align`,
+  `gather`, `multline`, `flalign`, `alignat` or `equation` environment is written as it is.
+- Headings keep their ranks as unnumbered `\section*`, `\subsection*` and so on; lists, quotes, code
+  (`alltt`), tables (`tabularx` + `booktabs`), links (`\href`), bold, italic and strikethrough
+  carry over. Blocks side by side become a row of top-aligned minipages.
+- A picture becomes `\includegraphics` at the width it has in the editor: its `{width=NN%}`, or its
+  natural size, at most the text width. PNG and JPEG pictures keep their bytes; an SVG drawing is
+  drawn into a PNG three times finer than its size on screen, any other picture into a PNG of its
+  own size. A picture on the web, not embedded, becomes a link.
+- Characters pdfLaTeX has a form for are kept or written as the command that draws them (`α` in a
+  formula becomes `\alpha`, `✔` becomes `\ding{52}`). One it has no form
+  for, such as an emoji, is written as its code, like `[U+1F600]`, and a message lists them.
 
 ## Privacy and permissions
 
@@ -243,7 +270,8 @@ the caption switch on screen, on paper and across a reload, pictures pasted into
 a file and pasted on the page, resizing a drawing with its corner handle (drag, arrow keys,
 double-click), blocks side by side (on screen, in a collapsed group and on paper), the document width
 (line length, print, reload), every export, the exported file opened from `file://` with no
-network, import, print, clip order, a second editor tab, the Night theme (editor, paper, exported
+network, import, print, copying a block as Markdown and as LaTeX (read back from the clipboard), the
+Markdown and LaTeX exports (the ZIP's picture files checked byte for byte and by pixel size), clip order, a second editor tab, the Night theme (editor, paper, exported
 file under a dark and a light OS), ChatGPT diagrams (label ink measured in the drawn picture against
 what it sits on, in Light, in Night and in print, also for an older clip that still has the colour
 baked in), the part checkboxes, the ✂ handle and the setting that starts tabs without the tools,
@@ -281,8 +309,11 @@ src/capture/content.ts         the in-page overlay: selection button, hover butt
                                the ✂ handle that hides them, toasts, image inlining, conversation listing
 src/render/markdown.ts         Markdown + math + SVG -> sanitized HTML (markdown-it, KaTeX, DOMPurify), and picture widths
 src/render/document.ts         one whole document as HTML, the shape print and export share
+src/render/latex.ts            a document or one block as LaTeX for pdfLaTeX, from the same parse as the HTML
 src/transfer/exportHtml.ts     the standalone HTML file, its table of contents and the embedded workspace JSON
-src/transfer/exportZip.ts      the ZIP archive: workspace.json, one .md per document, workspace.html
+src/transfer/exportMarkdown.ts a document as one Markdown file
+src/transfer/exportZip.ts      the ZIP archives: workspace.json, one .md per document and workspace.html; and a .tex
+                               file with its pictures
 src/transfer/importFile.ts     reads a workspace back out of an exported file and merges it without overwriting
 src/editor/main.ts             editor entry point: single-tab lock, workspace loading, every value the page runs on
 src/editor/app.ts              the shell: document list, toolbar, and the redraw each store change needs
@@ -290,8 +321,9 @@ src/editor/workspaceStore.ts   the only writer of the workspace: every change, i
 src/editor/docView.ts          the active document: blocks, rows, groups, hover tools, source-and-preview editing
 src/editor/pictureHandle.ts    the corner handle that resizes a picture of a block
 src/editor/pastedImages.ts     pictures pasted, dropped or picked into the editor, as Markdown data: pictures
+src/editor/latexOutput.ts      the picture files a LaTeX output includes, and their natural widths
 src/editor/tabsDrawer.ts       the "From open tabs" drawer
-src/editor/transferActions.ts  the export menu, the import picker and the Print / PDF button
+src/editor/transferActions.ts  the export menu (HTML, Markdown, LaTeX, ZIP), the import picker and the Print / PDF button
 src/editor/popupMenu.ts        a toolbar button that opens a panel (Export, Settings); one open at a time
 src/editor/settingsPanel.ts    the Settings panel: the chat-tab tools and part checkboxes, captions, document width,
                                the image permission
@@ -309,7 +341,9 @@ static/document.css            the look of a rendered document: screen and print
 test/domToMarkdown.test.ts     capture: every DOM shape, selections, escaping
 test/fixtures/chatgpt-*.html   synthetic ChatGPT markup (2025, 2026, 2026-10 and the 2026-12 block layout) for those tests
 test/render.test.ts            rendering: math delimiters, SVG handling, picture sizes, sanitizing, document HTML
-test/transfer.test.ts          export/import: HTML and ZIP round trips, file names, merging, error messages
+test/latex.test.ts             LaTeX: escaping, characters, math, code, tables, pictures, rows, the whole document
+test/transfer.test.ts          export/import: HTML and ZIP round trips, the Markdown file, the LaTeX ZIP, file names,
+                               merging, error messages
 test/content.test.ts           the content script's own logic: overlay lifecycle, image inlining, toasts,
                                and the messages it has to skip
 test/background.test.ts        the service worker: storing clips, opening and focusing one editor tab
@@ -345,6 +379,10 @@ e2e/paths.ts                   every path the suite writes to, from CDE_E2E_ARTI
   the unit tests only.
 - A diagram ChatGPT serves as a separate `.svg` file, rather than inside the page, is embedded as it
   is: its baked-in theme colour is not removed, so its labels can be pale.
+- The LaTeX targets pdfLaTeX only, and was checked with TeX Live 2022. A formula is written as typed,
+  so a KaTeX command LaTeX has no definition for (beyond `\N`, `\R` and `\Z`) stops the compile
+  until you define it. SVG drawings arrive as PNG pictures, not as vectors. Raw HTML in a block
+  becomes its plain text.
 - On a window too narrow to leave a gutter beside the replies, a reply's select-all box has no room
   and is not drawn; the part boxes and the **Clip** button still work there.
 

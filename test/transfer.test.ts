@@ -10,7 +10,8 @@ import {
   type Workspace,
 } from '../src/model';
 import { EMBEDDED_DATA_ID, buildStandaloneHtml, safeFileName, type ExportAssets } from '../src/transfer/exportHtml';
-import { buildZip } from '../src/transfer/exportZip';
+import { documentMarkdown } from '../src/transfer/exportMarkdown';
+import { buildLatexZip, buildZip } from '../src/transfer/exportZip';
 import { mergeWorkspaces, readWorkspaceFile } from '../src/transfer/importFile';
 
 const ASSETS: ExportAssets = {
@@ -283,6 +284,30 @@ describe('buildZip', () => {
 
     expect(blob.size).toBeGreaterThan(0);
     expect([...bytes.slice(0, 4)]).toEqual([0x50, 0x4b, 0x03, 0x04]);
+  });
+});
+
+describe('documentMarkdown', () => {
+  test('is the title as a heading, then every block as written, a blank line apart', () => {
+    const doc = makeDoc('d1', 'Notes', [manualBlock('b1', '# Intro\n\n$x^2$'), manualBlock('b2', '![dot](data:image/png;base64,AA==){width=30%}')]);
+    expect(documentMarkdown(doc)).toBe('# Notes\n\n# Intro\n\n$x^2$\n\n![dot](data:image/png;base64,AA==){width=30%}\n');
+  });
+});
+
+describe('buildLatexZip', () => {
+  test('holds the .tex file and every picture at the path the LaTeX includes it from', async () => {
+    const picture = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' });
+    const blob = await buildLatexZip({
+      texFileName: 'Notes.tex',
+      latex: '\\includegraphics{pictures/picture-1.png}',
+      pictures: [{ path: 'pictures/picture-1.png', blob: picture }],
+    });
+    const zip = await new JSZip().loadAsync(await zipBytes(blob));
+    expect(Object.keys(zip.files).filter((name) => zip.files[name]?.dir === false).sort()).toEqual(['Notes.tex', 'pictures/picture-1.png']);
+    expect(await zip.file('Notes.tex')?.async('string')).toBe('\\includegraphics{pictures/picture-1.png}');
+    const pictureEntry = zip.file('pictures/picture-1.png');
+    if (pictureEntry === null) throw new Error('the archive has no picture');
+    expect([...(await pictureEntry.async('uint8array'))]).toEqual([0x89, 0x50, 0x4e, 0x47]);
   });
 });
 

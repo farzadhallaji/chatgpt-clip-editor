@@ -14,6 +14,9 @@
  * A picture of a rendered block is resized with the corner handle of ./pictureHandle.ts, which
  * writes its width into the block's Markdown (see `withPictureWidth`).
  *
+ * The copy tool puts a block on the clipboard as its Markdown, or as LaTeX to paste into a document of
+ * one's own (see src/render/latex.ts).
+ *
  * Pictures come in as `data:` pictures (see ./pastedImages.ts): pasted or dropped into a block's
  * source, picked with its Image… tool, or pasted on the page outside any field, which adds them as a
  * new block at the end of the document.
@@ -22,7 +25,9 @@
 import { describeError } from '../errorText';
 import type { Block, Doc } from '../model';
 import { blockRows, blockUnits, groupRows, runIndexAt } from '../model';
+import { blockLatexDraft, unsupportedCharactersNote } from '../render/latex';
 import { SHOWABLE_IMAGE_TYPES, renderMarkdown, withPictureWidth } from '../render/markdown';
+import { finishLatex } from './latexOutput';
 import { imageFilesIn, imagesAsMarkdown, withParagraphAt } from './pastedImages';
 import type { PictureResize } from './pictureHandle';
 import { PictureHandle } from './pictureHandle';
@@ -65,6 +70,9 @@ type BlockPlace = {
   canSitBeside: boolean;
   canGroupWithNext: boolean;
 };
+const COPY_TOOL_TITLE = 'Copy this block';
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+
 const EMPTY_DOC_TEXT =
   'No blocks yet. Clip a response from a ChatGPT tab, pull one in with “From open tabs”, or add a text block.';
 
@@ -85,6 +93,8 @@ export class DocView {
   private groupElements = new Map<string, HTMLElement>();
   private openEditor: { blockId: string; area: HTMLTextAreaElement; preview: HTMLElement } | null = null;
   private readonly pictureHandle: PictureHandle;
+  /** The copy menu that is open, with the tool that opened it. */
+  private openCopyMenu: { menu: HTMLElement; button: HTMLButtonElement } | null = null;
 
   constructor(config: DocViewConfig) {
     this.config = config;
@@ -105,6 +115,20 @@ export class DocView {
     // A paste with nothing focused is dispatched at the body, and every other one passes through it.
     document.body.addEventListener('paste', (event) => {
       this.pasteOnPage(event);
+    });
+    // An open copy menu closes on a click anywhere outside it and its tool, and on Escape.
+    document.addEventListener('click', (event) => {
+      const open = this.openCopyMenu;
+      if (open === null) return;
+      const target = event.target;
+      if (target instanceof Node && (open.menu.contains(target) || open.button.contains(target))) return;
+      this.closeCopyMenu();
+    });
+    document.addEventListener('keydown', (event) => {
+      const open = this.openCopyMenu;
+      if (event.key !== 'Escape' || open === null) return;
+      this.closeCopyMenu();
+      open.button.focus();
     });
   }
 
@@ -127,6 +151,7 @@ export class DocView {
       this.openEditor = null;
     }
     this.pictureHandle.hide();
+    this.closeCopyMenu();
     const elements = new Map<string, HTMLElement>();
     const groups = new Map<string, HTMLElement>();
     const rows = blockRows(doc.blocks);
@@ -258,6 +283,7 @@ export class DocView {
           this.editBlock(blockId);
         },
       }),
+      this.copyTool(blockId),
       toolButton({
         label: '↑',
         title: place.inRow ? 'Move this row up' : 'Move this block up',
@@ -634,6 +660,80 @@ export class DocView {
     });
   }
 
+  /** The copy tool: a button that opens a menu of the forms the block can be copied in. */
+  private copyTool(blockId: string): HTMLElement {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'ed-tool ed-copy-tool';
+    button.title = COPY_TOOL_TITLE;
+    button.setAttribute('aria-label', COPY_TOOL_TITLE);
+    button.setAttribute('aria-haspopup', 'menu');
+    button.setAttribute('aria-expanded', 'false');
+    button.append(copyIcon());
+    const menu = document.createElement('div');
+    menu.className = 'ed-menu-panel ed-copy-menu';
+    menu.setAttribute('role', 'menu');
+    menu.hidden = true;
+    menu.append(
+      copyMenuItem({ label: 'Copy as Markdown', run: () => { this.copyBlock({ blockId, format: 'markdown' }); } }),
+      copyMenuItem({ label: 'Copy as LaTeX', run: () => { this.copyBlock({ blockId, format: 'latex' }); } }),
+    );
+    button.addEventListener('click', () => {
+      const open = this.openCopyMenu;
+      const wasOpen = open !== null && open.menu === menu;
+      this.closeCopyMenu();
+      if (wasOpen) return;
+      menu.hidden = false;
+      button.setAttribute('aria-expanded', 'true');
+      this.openCopyMenu = { menu, button };
+    });
+    const wrapper = document.createElement('div');
+    wrapper.className = 'ed-menu';
+    wrapper.append(button, menu);
+    return wrapper;
+  }
+
+  private closeCopyMenu(): void {
+    const open = this.openCopyMenu;
+    if (open === null) return;
+    open.menu.hidden = true;
+    open.button.setAttribute('aria-expanded', 'false');
+    this.openCopyMenu = null;
+  }
+
+  /** Puts the block on the clipboard, as the Markdown it holds or as the LaTeX of it. */
+  private copyBlock(input: { blockId: string; format: 'markdown' | 'latex' }): void {
+    this.closeCopyMenu();
+    const doc = this.config.store.activeDoc();
+    void (async () => {
+      try {
+        const block = doc.blocks.find((candidate) => candidate.id === input.blockId);
+        if (block === undefined) throw new Error('That block is no longer in the document');
+        if (input.format === 'markdown') {
+          await navigator.clipboard.writeText(block.markdown);
+          this.config.toasts.show({ message: 'Copied as Markdown', kind: 'info' });
+          return;
+        }
+        const draft = blockLatexDraft({ doc, blockId: input.blockId });
+        const { output } = await finishLatex(draft);
+        await navigator.clipboard.writeText(output.latex);
+        const notes = ['Copied as LaTeX'];
+        const firstPicture = draft.pictures[0];
+        if (firstPicture !== undefined) {
+          notes.push(
+            draft.pictures.length === 1
+              ? `Its picture, ${firstPicture.path}, comes as a file with Export → This document (LaTeX)`
+              : `Its ${String(draft.pictures.length)} pictures come as files with Export → This document (LaTeX)`,
+          );
+        }
+        if (output.unsupportedCharacters.length > 0) notes.push(unsupportedCharactersNote(output.unsupportedCharacters));
+        this.config.toasts.show({ message: notes.join('. '), kind: 'info' });
+      } catch (error) {
+        this.config.toasts.show({ message: describeError(error), kind: 'error' });
+      }
+    })();
+  }
+
   private run(action: () => void): void {
     try {
       action();
@@ -720,6 +820,37 @@ function toolButton(spec: { label: string; title: string; enabled: boolean; run:
   button.disabled = !spec.enabled;
   button.addEventListener('click', spec.run);
   return button;
+}
+
+function copyMenuItem(spec: { label: string; run: () => void }): HTMLButtonElement {
+  const item = document.createElement('button');
+  item.type = 'button';
+  item.className = 'ed-menu-item';
+  item.setAttribute('role', 'menuitem');
+  item.textContent = spec.label;
+  item.addEventListener('click', spec.run);
+  return item;
+}
+
+/** Two overlapping rounded squares: the usual sign for copying. */
+function copyIcon(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NAMESPACE, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.4');
+  svg.setAttribute('aria-hidden', 'true');
+  const front = document.createElementNS(SVG_NAMESPACE, 'rect');
+  for (const [name, value] of [['x', '5.5'], ['y', '5.5'], ['width', '8.5'], ['height', '8.5'], ['rx', '1.8']]) {
+    front.setAttribute(String(name), String(value));
+  }
+  const back = document.createElementNS(SVG_NAMESPACE, 'path');
+  back.setAttribute('d', 'M10.5 3.6V3.3A1.8 1.8 0 0 0 8.7 1.5H3.3A1.8 1.8 0 0 0 1.5 3.3v5.4a1.8 1.8 0 0 0 1.8 1.8h.3');
+  back.setAttribute('stroke-linecap', 'round');
+  svg.append(front, back);
+  return svg;
 }
 
 /** Fills a `.cd-content` element with the rendered markdown, or with a note when there is none. */
