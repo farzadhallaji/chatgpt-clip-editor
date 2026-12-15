@@ -180,6 +180,20 @@ body {
   padding: 0.25rem 0.55rem;
 }
 
+/* Undo and Redo: a pair of square buttons holding a drawn arrow. */
+.ed-history {
+  display: flex;
+  gap: 0.2rem;
+}
+
+.ed-icon-button {
+  padding: 0.4rem 0.5rem;
+}
+
+.ed-icon-button svg {
+  display: block;
+}
+
 /*
  * The toolbar's theme control. The drop-down list itself is drawn by the browser, which follows the
  * `color-scheme` document.css sets, so it is dark in night mode without being styled here.
@@ -251,13 +265,14 @@ body {
 
 .ed-app {
   display: grid;
-  grid-template-columns: 15rem minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   height: 100%;
 }
 
 .ed-sidebar {
   display: flex;
   flex-direction: column;
+  width: 15rem;
   min-height: 0;
   background: var(--ed-sunken);
   border-right: 1px solid var(--ed-border);
@@ -266,18 +281,35 @@ body {
 .ed-sidebar-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 0.5rem;
-  padding: 0.85rem 0.9rem;
+  padding: 0.85rem 0.6rem;
   border-bottom: 1px solid var(--ed-border);
 }
 
+/* As tall as the New button, so the header keeps its height when that one is hidden. */
+.ed-sidebar-toggle {
+  padding: 0.35rem;
+  border-color: transparent;
+  background: none;
+  color: var(--ed-muted);
+}
+
 .ed-sidebar-label {
+  flex: 1 1 auto;
   font-size: 0.75rem;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--ed-muted);
+}
+
+/* src/editor/sidebar.ts: a strip with the button alone, which stays where it was. */
+.ed-sidebar-collapsed {
+  width: auto;
+}
+
+.ed-sidebar-collapsed :is(.ed-sidebar-label, #ed-new-doc, .ed-doc-list) {
+  display: none;
 }
 
 .ed-doc-list {
@@ -378,9 +410,11 @@ body {
   border-bottom: 1px solid var(--ed-border);
 }
 
+/* Gives way to the buttons beside it, so the toolbar stays one row in a window 1280 pixels wide. */
 .ed-title-input {
-  flex: 1 1 14rem;
+  flex: 1 1 10rem;
   min-width: 10rem;
+  text-overflow: ellipsis;
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
@@ -452,6 +486,8 @@ body {
 /* The Settings panel: one row per setting, the control first and its explanation beside it. */
 .ed-settings-panel {
   width: 21rem;
+  max-height: calc(100vh - 5rem);
+  overflow-y: auto;
   padding: 0.5rem;
 }
 
@@ -491,6 +527,40 @@ label.ed-setting:hover {
 .ed-setting-hint {
   font-size: 0.8rem;
   color: var(--ed-muted);
+}
+
+/* A command's row: its name, then its two places for keys, all rows in the same columns. */
+.ed-shortcuts {
+  width: 100%;
+}
+
+.ed-shortcut-rows {
+  width: 100%;
+}
+
+.ed-shortcut-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6.4rem 6.4rem;
+  align-items: center;
+  gap: 0.3rem;
+  margin: 0.25rem 0;
+}
+
+.ed-shortcut-name {
+  font-size: 0.8rem;
+}
+
+/* Long names, such as Ctrl+Shift+ArrowLeft, go on in a second line. */
+.ed-key {
+  padding: 0.25rem 0.2rem;
+  font-size: 0.75rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ed-key-waiting {
+  border-color: var(--ed-accent);
+  color: var(--ed-accent);
 }
 
 /* ---------- the document ---------- */
@@ -940,8 +1010,8 @@ label.ed-setting:hover {
 /* ---------- smaller screens ---------- */
 
 @media (max-width: 1180px) {
-  .ed-app {
-    grid-template-columns: 12.5rem minmax(0, 1fr) auto;
+  .ed-sidebar:not(.ed-sidebar-collapsed) {
+    width: 12.5rem;
   }
 
   .ed-drawer {

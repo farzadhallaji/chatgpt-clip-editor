@@ -81,6 +81,16 @@ const LONG_BLOCK_MARKDOWN = Array.from(
  * `\|` becomes `\Vert ` (same math, no pipe). Asserted as the product's documented table rule.
  */
 const LEGACY_TABLE_TEX_IN_CELL = '\\Vert x\\Vert _2';
+/** A response of an intro and two sections, one holding a fence with a `#` line: split in step f2b. */
+const SPLIT_RESPONSE_MARKDOWN = [
+  'An intro.',
+  '## First section',
+  '```sh\n# not a heading\n\nrun\n```',
+  '$$\nE = mc^2\n$$',
+  '## Second section',
+  'Its text.',
+  '1. one\n2. two',
+].join('\n\n');
 const THIRD_BLOCK_TEXT = 'A third block, outside the group.';
 /** A 1×1 PNG: the picture pasted, picked and pasted again in step f4. */
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -357,7 +367,7 @@ test('workspace: the open-tabs drawer, editing a block, and persistence across a
     await source.fill(EDITED_BLOCK_MARKDOWN);
     await expect(block.locator(`.ed-preview ${TEX_ANNOTATION}`)).toHaveText(EDITED_BLOCK_TEX);
     await editor.screenshot({ path: `${ARTIFACT_ROOT}/e1-editing-block.png`, fullPage: true });
-    await block.getByRole('button', { name: 'Finish editing (Ctrl/Cmd+Enter or Esc)' }).click();
+    await block.getByRole('button', { name: 'Finish editing (Ctrl+Enter or Esc)' }).click();
     await expect(source).toHaveCount(0);
 
     await editor.reload({ waitUntil: 'domcontentloaded' });
@@ -374,7 +384,7 @@ test('workspace: the open-tabs drawer, editing a block, and persistence across a
     await expect(editor.locator(BLOCKS)).toHaveCount(2);
     const long = editor.locator(BLOCKS).nth(1);
     await long.locator('textarea.ed-source').fill(LONG_BLOCK_MARKDOWN);
-    await long.getByRole('button', { name: 'Finish editing (Ctrl/Cmd+Enter or Esc)' }).click();
+    await long.getByRole('button', { name: 'Finish editing (Ctrl+Enter or Esc)' }).click();
     const content = long.locator('.cd-content');
     await expect(content).toContainText('Paragraph 40 of a long answer.');
     const whole = await boxHeight(content);
@@ -405,7 +415,7 @@ test('workspace: the open-tabs drawer, editing a block, and persistence across a
     await editor.locator('#ed-add-text').click();
     const third = editor.locator(BLOCKS).nth(2);
     await third.locator('textarea.ed-source').fill(THIRD_BLOCK_TEXT);
-    await third.getByRole('button', { name: 'Finish editing (Ctrl/Cmd+Enter or Esc)' }).click();
+    await third.getByRole('button', { name: 'Finish editing (Ctrl+Enter or Esc)' }).click();
     const texts = (): Promise<string[]> =>
       editor.locator(`${BLOCKS} .cd-content`).evaluateAll((nodes) => nodes.map((node) => String(node.textContent).trim().slice(0, 22)));
     const before = await texts();
@@ -438,6 +448,204 @@ test('workspace: the open-tabs drawer, editing a block, and persistence across a
     await expect(group).toHaveCount(0);
     expect(await texts()).toEqual(before);
     expect((await storedWorkspace(editor)).docs[0]?.blocks.map((block) => block.groupId)).toEqual([null, null, null]);
+  });
+
+  await test.step('f2b) a long response splits beside Group into a group of its sections, and Undo puts it back', async () => {
+    const before = (await storedWorkspace(editor)).docs[0]?.blocks;
+    await editor.locator('#ed-add-text').click();
+    const last = editor.locator(BLOCKS).last();
+    await last.locator('textarea.ed-source').fill(SPLIT_RESPONSE_MARKDOWN);
+    await last.getByRole('button', { name: 'Finish editing (Ctrl+Enter or Esc)' }).click();
+    await last.hover();
+    const split = last.getByRole('button', { name: 'Split this block into smaller blocks, kept as a group' });
+    const groupBox = await last.getByRole('button', { name: 'Group with the block below' }).boundingBox();
+    const splitBox = await split.boundingBox();
+    if (groupBox === null || splitBox === null) throw new Error('the Group or Split tool is not on screen');
+    expect(splitBox.y).toBe(groupBox.y);
+    expect(splitBox.x - (groupBox.x + groupBox.width)).toBeLessThan(6);
+    await editor.screenshot({ path: `${ARTIFACT_ROOT}/f2b-split-tool.png`, fullPage: true });
+
+    await split.click();
+    const group = editor.locator('#ed-doc-area .ed-group');
+    await expect(group.locator('.ed-group-label')).toHaveText('Group · 3 blocks');
+    // The fence and the formula of the first section are whole, its # comment line no heading.
+    await expect(group.locator('.cd-block').nth(1).locator('pre')).toContainText('# not a heading');
+    await expect(group.locator('.cd-block').nth(1).locator('.katex-display')).toHaveCount(1);
+    await editor.screenshot({ path: `${ARTIFACT_ROOT}/f2b-split.png`, fullPage: true });
+
+    // The second section: its heading with its text, and the list; then the list item by item.
+    const second = group.locator('.cd-block').nth(2);
+    await second.hover();
+    await second.getByRole('button', { name: 'Split this block into smaller blocks, kept as a group' }).click();
+    await expect(group.locator('.cd-block')).toHaveCount(4);
+    const list = group.locator('.cd-block').nth(3);
+    await list.hover();
+    await list.getByRole('button', { name: 'Split this block into smaller blocks, kept as a group' }).click();
+    await expect(group.locator('.cd-block')).toHaveCount(5);
+    expect(await group.locator('.cd-block ol').evaluateAll((nodes) => nodes.map((node) => (node as HTMLOListElement).start))).toEqual([1, 2]);
+
+    // Only the latest change is on offer in a toast; the keys go on from there.
+    const undo = editor.locator(EDITOR_TOAST, { hasText: 'Split into' }).getByRole('button', { name: 'Undo' });
+    await expect(undo).toHaveCount(1);
+    await undo.click();
+    await expect(group.locator('.cd-block')).toHaveCount(4);
+    await expect(undo).toHaveCount(0);
+    await editor.keyboard.press('Control+z');
+    await editor.keyboard.press('Control+z');
+    await expect(group).toHaveCount(0);
+    await expect(editor.locator(BLOCKS).last().locator('h2')).toHaveCount(2);
+    await editor.locator(BLOCKS).last().getByRole('button', { name: 'Delete this block' }).click();
+    expect((await storedWorkspace(editor)).docs[0]?.blocks).toEqual(before);
+  });
+
+  await test.step('f2c) undo and redo step through typing and changes of blocks, with keys that Settings changes', async () => {
+    const undoButton = editor.locator('#ed-undo');
+    const redoButton = editor.locator('#ed-redo');
+    const before = (await storedWorkspace(editor)).docs[0]?.blocks;
+    if (before === undefined) throw new Error('the workspace holds no document');
+    const sources = async (): Promise<(string | undefined)[] | undefined> =>
+      (await storedWorkspace(editor)).docs[0]?.blocks.map((block) => block.markdown);
+
+    const last = editor.locator(BLOCKS).last();
+    const lastSource = String(before.at(-1)?.markdown);
+    await last.getByRole('button', { name: 'Edit the Markdown and LaTeX source' }).click();
+    const area = editor.locator('textarea.ed-source');
+    await area.press('Control+End');
+    await editor.keyboard.type(' typed');
+    await editor.keyboard.press('Enter');
+    await editor.keyboard.type('more');
+    await expect(undoButton).toHaveAttribute('title', 'Undo typing (Ctrl+Z)');
+    await editor.screenshot({ path: `${ARTIFACT_ROOT}/f2c-undo-buttons.png` });
+
+    await editor.keyboard.press('Control+z');
+    await expect(area).toHaveValue(`${lastSource} typed`);
+    await editor.keyboard.press('Control+z');
+    await expect(area).toHaveValue(lastSource);
+    await editor.keyboard.press('Control+y');
+    await editor.keyboard.press('Control+Shift+Z');
+    await expect(area).toHaveValue(`${lastSource} typed\nmore`);
+    // The button leaves the caret in the source, so typing goes on where it was.
+    await undoButton.click();
+    await expect(area).toBeFocused();
+    await editor.keyboard.type('!');
+    await expect(area).toHaveValue(`${lastSource} typed!`);
+    await expect(redoButton).toBeDisabled();
+
+    // In a source taller than the window, undo scrolls to the text it changed.
+    await editor.locator(BLOCKS).nth(1).getByRole('button', { name: 'Edit the Markdown and LaTeX source' }).click();
+    await area.press('Control+End');
+    await editor.keyboard.type(' at the end');
+    const docArea = editor.locator('#ed-doc-area');
+    const scrolledTo = (): Promise<number> => docArea.evaluate((node: Element) => node.scrollTop);
+    const atTheEnd = await scrolledTo();
+    expect(atTheEnd).toBeGreaterThan(500);
+    await docArea.evaluate((node: Element) => {
+      node.scrollTop = 0;
+    });
+    await editor.keyboard.press('Control+z');
+    expect(await scrolledTo()).toBeGreaterThan(500);
+    // With the focus on the button, the key that pressed it types nothing into the source.
+    await redoButton.focus();
+    await editor.keyboard.press('Enter');
+    await expect(area).toHaveValue(/ at the end$/);
+    await editor.keyboard.press('Control+z');
+    await area.focus();
+    await editor.keyboard.press('Escape');
+
+    // Undoing what was done before the source was opened redraws the document around it.
+    await editor.locator(BLOCKS).first().getByRole('button', { name: 'Group with the block below' }).click();
+    await last.getByRole('button', { name: 'Edit the Markdown and LaTeX source' }).click();
+    await editor.keyboard.press('Control+z');
+    await expect(editor.locator('#ed-doc-area .ed-group')).toHaveCount(0);
+    await expect(area).toBeFocused();
+
+    // So does undoing the end of a group that was collapsed, which comes back around the source.
+    await editor.keyboard.press('Escape');
+    const firstBlock = editor.locator(BLOCKS).first();
+    await firstBlock.getByRole('button', { name: 'Group with the block below' }).click();
+    await editor.locator('.ed-group').getByRole('button', { name: 'Collapse this group' }).click();
+    await editor.locator('.ed-group').getByRole('button', { name: 'Take these blocks out of the group' }).click();
+    await editor.locator(BLOCKS).nth(1).getByRole('button', { name: 'Edit the Markdown and LaTeX source' }).click();
+    await editor.keyboard.press('Control+z');
+    await expect(editor.locator('#ed-doc-area .ed-group')).toHaveCount(1);
+    await expect(area).toBeFocused();
+    await editor.keyboard.press('Control+z');
+    await editor.keyboard.press('Escape');
+    await expect(editor.locator('#ed-doc-area .ed-group')).toHaveCount(0);
+    await last.getByRole('button', { name: 'Edit the Markdown and LaTeX source' }).click();
+
+    // Other keys for undo: the old ones are the browser's again, whose own undo of the field is the editor's too.
+    await editor.locator('#ed-settings').click();
+    await editor.locator('#ed-shortcut-rows .ed-key').first().click();
+    await editor.keyboard.press('Alt+u');
+    await expect(editor.locator('#ed-shortcut-rows .ed-key').first()).toHaveText('Alt+U');
+    // The longest names take a second line in their box rather than being cut off.
+    const longKeys = editor.locator('#ed-shortcut-rows .ed-key').last();
+    await longKeys.click();
+    await editor.keyboard.press('Control+Alt+Shift+ArrowRight');
+    await expect(longKeys).toHaveText('Ctrl+Alt+Shift+ArrowRight');
+    expect(await longKeys.evaluate((node: Element) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+    await editor.screenshot({ path: `${ARTIFACT_ROOT}/f2c-shortcut-settings.png` });
+    await editor.keyboard.press('Escape');
+    await area.focus();
+    await editor.keyboard.type('?');
+    await expect(area).toHaveValue(`${lastSource} typed!?`);
+    await editor.keyboard.press('Control+z');
+    await expect(area).toHaveValue(`${lastSource} typed!`);
+    await editor.keyboard.press('Alt+u');
+    await expect(area).toHaveValue(`${lastSource} typed`);
+    await editor.keyboard.press('Alt+u');
+    await expect(area).toHaveValue(lastSource);
+    await editor.keyboard.press('Escape');
+
+    // A block that comes back out of sight is scrolled into view.
+    await editor.locator(BLOCKS).last().getByRole('button', { name: 'Delete this block' }).click();
+    await editor.locator('#ed-doc-area').evaluate((node: Element) => {
+      node.scrollTop = 0;
+    });
+    await editor.keyboard.press('Alt+u');
+    await expect(editor.locator(BLOCKS).last()).toBeInViewport();
+    await expect.poll(sources).toEqual(before.map((block) => block.markdown));
+
+    // The keys are kept over a reload; the history starts anew.
+    await editor.reload({ waitUntil: 'domcontentloaded' });
+    await expect(editor.locator('#ed-app')).toBeVisible();
+    await expect(undoButton).toBeDisabled();
+    await expect(undoButton).toHaveAttribute('title', 'Nothing to undo (Alt+U)');
+    await editor.locator('#ed-settings').click();
+    await editor.locator('#ed-shortcut-reset').click();
+    await editor.keyboard.press('Escape');
+    await expect(undoButton).toHaveAttribute('title', 'Nothing to undo (Ctrl+Z)');
+    expect((await storedWorkspace(editor)).docs[0]?.blocks).toEqual(before);
+  });
+
+  await test.step('f2d) the sidebar collapses to its button, leaves the room to the document, and stays so', async () => {
+    const sidebar = editor.locator('#ed-sidebar');
+    const toggle = editor.locator('#ed-sidebar-toggle');
+    const docArea = editor.locator('#ed-doc-area');
+    const boxOf = async (what: Locator): Promise<{ x: number; y: number; width: number }> => {
+      const box = await what.boundingBox();
+      if (box === null) throw new Error('the element is not on the page');
+      return box;
+    };
+    const open = { sidebar: await boxOf(sidebar), toggle: await boxOf(toggle), docArea: await boxOf(docArea) };
+
+    await toggle.click();
+    await expect(editor.locator('#ed-new-doc')).toBeHidden();
+    await expect(editor.locator('#ed-doc-list')).toBeHidden();
+    const collapsed = await boxOf(sidebar);
+    expect(collapsed.width).toBeLessThan(60);
+    // The button stays under the pointer, so a second press undoes the first.
+    expect(await boxOf(toggle)).toEqual(open.toggle);
+    expect((await boxOf(docArea)).width).toBeCloseTo(open.docArea.width + open.sidebar.width - collapsed.width, 0);
+    await editor.screenshot({ path: `${ARTIFACT_ROOT}/f2d-sidebar-collapsed.png` });
+
+    await editor.reload({ waitUntil: 'domcontentloaded' });
+    await expect(editor.locator('#ed-app')).toBeVisible();
+    expect((await boxOf(sidebar)).width).toBe(collapsed.width);
+    await toggle.click();
+    await expect(editor.locator('#ed-doc-list')).toBeVisible();
+    expect((await boxOf(sidebar)).width).toBe(open.sidebar.width);
   });
 
   await test.step('f3) the caption switch hides where blocks came from, on screen and on paper', async () => {
@@ -488,7 +696,7 @@ test('workspace: the open-tabs drawer, editing a block, and persistence across a
       buffer: Buffer.from(PNG_BASE64, 'base64'),
     });
     await expect(source).toHaveValue(`![pasted](${PNG_DATA_URL})\n\n![picked](${PNG_DATA_URL})`);
-    await block.getByRole('button', { name: 'Finish editing (Ctrl/Cmd+Enter or Esc)' }).click();
+    await block.getByRole('button', { name: 'Finish editing (Ctrl+Enter or Esc)' }).click();
     await expect(block.locator('.cd-content img')).toHaveCount(2);
 
     // With nothing being edited, a paste on the page makes a block of its own at the end.
@@ -511,7 +719,7 @@ test('workspace: the open-tabs drawer, editing a block, and persistence across a
     await editor.locator('#ed-add-text').click();
     const block = editor.locator(BLOCKS).nth(5);
     await block.locator('textarea.ed-source').fill(`\`\`\`svg\n${RESIZE_SVG}\n\`\`\``);
-    await block.getByRole('button', { name: 'Finish editing (Ctrl/Cmd+Enter or Esc)' }).click();
+    await block.getByRole('button', { name: 'Finish editing (Ctrl+Enter or Esc)' }).click();
     const picture = block.locator('.cd-content img[data-cd-picture="0"]:visible');
     await expect(picture).toHaveCount(1);
     const handle = editor.locator('#ed-doc-area .ed-picture-handle');
@@ -621,7 +829,7 @@ test('workspace: the open-tabs drawer, editing a block, and persistence across a
     await editor.locator('#ed-add-text').click();
     const block = editor.locator(BLOCKS).nth(6);
     await block.locator('textarea.ed-source').fill(LONG_PARAGRAPH);
-    await block.getByRole('button', { name: 'Finish editing (Ctrl/Cmd+Enter or Esc)' }).click();
+    await block.getByRole('button', { name: 'Finish editing (Ctrl+Enter or Esc)' }).click();
     const paper = editor.locator('#ed-doc-area > .cd-doc');
     const textWidth = async (): Promise<number> =>
       paper.evaluate((node: Element) => {
@@ -887,7 +1095,7 @@ test('transfer: export, offline rendering, import and print', async () => {
     await editor.locator('#ed-add-text').click();
     const dot = editor.locator(BLOCKS).nth(1);
     await dot.locator('textarea.ed-source').fill(besideMarkdown);
-    await dot.getByRole('button', { name: 'Finish editing (Ctrl/Cmd+Enter or Esc)' }).click();
+    await dot.getByRole('button', { name: 'Finish editing (Ctrl+Enter or Esc)' }).click();
     await dot.hover();
     await dot.getByRole('button', { name: 'Put this block beside the one before it' }).click();
     await expect(editor.locator('#ed-doc-area .cd-row')).toHaveCount(1);
@@ -933,7 +1141,7 @@ test('transfer: export, offline rendering, import and print', async () => {
       await editor.locator('#ed-add-text').click();
       const added = editor.locator(BLOCKS).last();
       await added.locator('textarea.ed-source').fill(text);
-      await added.getByRole('button', { name: 'Finish editing (Ctrl/Cmd+Enter or Esc)' }).click();
+      await added.getByRole('button', { name: 'Finish editing (Ctrl+Enter or Esc)' }).click();
     }
     const short = editor.locator(BLOCKS).nth(2);
     await short.hover();
@@ -1061,7 +1269,7 @@ test('night theme: the editor, the printed page and an exported file', async () 
   await expect(editor.locator(BLOCKS)).toHaveCount(2);
   const written = editor.locator(BLOCKS).nth(1);
   await written.locator('textarea.ed-source').fill(DRAWN_PICTURE_MARKDOWN);
-  await written.getByRole('button', { name: 'Finish editing (Ctrl/Cmd+Enter or Esc)' }).click();
+  await written.getByRole('button', { name: 'Finish editing (Ctrl+Enter or Esc)' }).click();
   await expect(editor.locator(DRAWN_PICTURE)).toHaveCount(1);
 
   await test.step('j) System follows the OS, and Night survives a reload', async () => {
@@ -1308,7 +1516,7 @@ test('diagrams: a ChatGPT widget arrives readable, its caption apart, no favicon
     const older = editor.locator(BLOCKS).nth(1);
     const olderClip = `![](data:image/svg+xml;charset=utf-8,${encodeURIComponent(WIDGET_SVG)})${WIDGET_CAPTION}`;
     await older.locator('textarea.ed-source').fill(olderClip);
-    await older.getByRole('button', { name: 'Finish editing (Ctrl/Cmd+Enter or Esc)' }).click();
+    await older.getByRole('button', { name: 'Finish editing (Ctrl+Enter or Esc)' }).click();
     // Still in Night: the copy on screen is the night-ink one, and its labels read on the dark page.
     await expect(older.locator(DRAWN_PICTURE)).toHaveCount(2);
     await expect(older.locator(`${DRAWN_PICTURE}.cd-light-ink`)).toBeHidden();

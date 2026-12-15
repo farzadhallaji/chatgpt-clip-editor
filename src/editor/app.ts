@@ -11,6 +11,10 @@ import type { DocumentWidth, Workspace } from '../model';
 import type { ExportAssets } from '../transfer/exportHtml';
 import type { DocViewElements } from './docView';
 import { DocView } from './docView';
+import type { HistoryLimits } from './history';
+import { endOfChange } from './history';
+import type { ShortcutKeys } from './shortcuts';
+import { listenForShortcuts } from './shortcuts';
 import type { EditorStorage } from './storage';
 import type { DrawerElements } from './tabsDrawer';
 import { TabsDrawer } from './tabsDrawer';
@@ -26,6 +30,8 @@ export type ShellElements = {
   titleInput: HTMLInputElement;
   addTextButton: HTMLButtonElement;
   openTabsButton: HTMLButtonElement;
+  undoButton: HTMLButtonElement;
+  redoButton: HTMLButtonElement;
 };
 
 type AppConfig = {
@@ -45,6 +51,10 @@ type AppConfig = {
   /** Today as YYYY-MM-DD. */
   today: () => string;
   typingSaveDelayMs: number;
+  /** How much the undo history keeps. */
+  historyLimits: HistoryLimits;
+  /** The keyboard shortcuts in force, which the Settings panel changes. */
+  shortcutKeys: ShortcutKeys;
   /** Title given to a document created with the New button. */
   newDocTitle: string;
   /** Shown instead of an empty title in the document list, the document heading and the print title. */
@@ -68,6 +78,7 @@ export function startApp(config: AppConfig): void {
     makeId: config.makeId,
     now: config.now,
     typingSaveDelayMs: config.typingSaveDelayMs,
+    historyLimits: config.historyLimits,
     onChange: (event) => {
       applyChange(event);
     },
@@ -83,6 +94,7 @@ export function startApp(config: AppConfig): void {
     elements: config.docViewElements,
     store,
     toasts: config.toasts,
+    finishEditingKeys: () => config.shortcutKeys.labelOf('finishEditing'),
     untitledHeading: config.untitledLabel,
     imageMaxBytes: config.imageMaxBytes,
   });
@@ -167,15 +179,34 @@ export function startApp(config: AppConfig): void {
   }
 
   function syncTitleInput(): void {
+    const input = shell.titleInput;
     const title = store.activeDoc().title;
-    if (shell.titleInput.value !== title) shell.titleInput.value = title;
+    if (input.value === title) return;
+    const caret = endOfChange({ before: input.value, after: title });
+    input.value = title;
+    input.setSelectionRange(caret, caret);
+  }
+
+  /** The Undo and Redo buttons: each names what it would do and its keys, and is off with nothing to do. */
+  function syncHistoryButtons(): void {
+    const next = store.nextSteps();
+    showStep({ button: shell.undoButton, verb: 'Undo', step: next.undo, keys: config.shortcutKeys.labelOf('undo') });
+    showStep({ button: shell.redoButton, verb: 'Redo', step: next.redo, keys: config.shortcutKeys.labelOf('redo') });
   }
 
   function applyChange(event: StoreEvent): void {
+    syncHistoryButtons();
+    docView.withdrawUndoOffer();
     if (event.kind === 'workspace') {
       renderDocList();
       syncTitleInput();
       docView.render();
+      return;
+    }
+    if (event.kind === 'restored') {
+      renderDocList();
+      syncTitleInput();
+      docView.renderRestored({ before: event.before, switched: event.switched });
       return;
     }
     const active = store.getWorkspace().activeDocId;
@@ -225,6 +256,51 @@ export function startApp(config: AppConfig): void {
     drawer.toggle();
   });
 
+  const undo = (): void => {
+    run(() => {
+      store.undo();
+    });
+  };
+  const redo = (): void => {
+    run(() => {
+      store.redo();
+    });
+  };
+  for (const { button, act } of [
+    { button: shell.undoButton, act: undo },
+    { button: shell.redoButton, act: redo },
+  ]) {
+    button.addEventListener('click', act);
+    // A press does not take the focus, so someone typing in a block goes on typing after it.
+    button.addEventListener('mousedown', (event) => {
+      event.preventDefault();
+    });
+  }
+  listenForShortcuts({
+    page: document,
+    keys: config.shortcutKeys,
+    commands: {
+      // With nothing left to undo, the keys still do not fall through to the browser's own undo.
+      undo: () => {
+        undo();
+        return true;
+      },
+      redo: () => {
+        redo();
+        return true;
+      },
+      finishEditing: () => {
+        if (!docView.isEditing()) return false;
+        docView.finishEditing();
+        return true;
+      },
+    },
+  });
+  config.shortcutKeys.onChange(() => {
+    syncHistoryButtons();
+    docView.showFinishEditingKeys();
+  });
+
   // Text typed in the last few hundred milliseconds is still waiting on the typing debounce. The
   // editor tab is opened in the background, which makes it a candidate for being frozen or
   // discarded, and `beforeunload` does not run then — `pagehide` and the switch to hidden do.
@@ -240,10 +316,19 @@ export function startApp(config: AppConfig): void {
 
   renderDocList();
   syncTitleInput();
+  syncHistoryButtons();
   docView.render();
 
   config.storage.watchIncomingClips(() => {
     void store.consumeClips();
   });
   void store.consumeClips();
+}
+
+function showStep(spec: { button: HTMLButtonElement; verb: string; step: string | null; keys: string | null }): void {
+  const what = spec.step === null ? `Nothing to ${spec.verb.toLowerCase()}` : `${spec.verb} ${spec.step}`;
+  const title = spec.keys === null ? what : `${what} (${spec.keys})`;
+  spec.button.disabled = spec.step === null;
+  spec.button.title = title;
+  spec.button.setAttribute('aria-label', title);
 }

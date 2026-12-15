@@ -7,7 +7,7 @@
  */
 
 import { describeError } from '../errorText';
-import { newId } from '../model';
+import { FIRST_RUN_SHORTCUTS, newId } from '../model';
 import { CHAT_TAB_PATTERN, IMAGE_MAX_BYTES, OTHER_SITE_IMAGE_ORIGINS } from '../protocol';
 import type { FocusEditorRequest, FocusEditorResponse } from '../protocol';
 import type { ExportAssets } from '../transfer/exportHtml';
@@ -15,8 +15,14 @@ import type { ShellElements } from './app';
 import { startApp } from './app';
 import type { DocViewElements } from './docView';
 import { downloadFile } from './download';
+import type { HistoryLimits } from './history';
 import type { SettingsElements } from './settingsPanel';
 import { documentWidthShownIn, readDisplaySettings, startSettingsPanel } from './settingsPanel';
+import type { ShortcutSettingsElements } from './shortcutSettings';
+import { startShortcutSettings } from './shortcutSettings';
+import { ShortcutKeys, readShortcuts } from './shortcuts';
+import type { SidebarElements } from './sidebar';
+import { readSidebarCollapsed, startSidebar } from './sidebar';
 import { chromeLocalStorage } from './storage';
 import type { DrawerElements } from './tabsDrawer';
 import type { ThemeChoice } from './theme';
@@ -30,6 +36,11 @@ import { loadWorkspace } from './workspaceStore';
 const LOCK_NAME = 'chatgpt-clip-editor/editor';
 const TOAST_TIMEOUT_MS = 6000;
 const TYPING_SAVE_DELAY_MS = 400;
+/**
+ * The undo history. A pasted picture is kept in its block's text, up to 11 million characters of it,
+ * so each change of such a block holds that much; the limit keeps those from filling the tab's memory.
+ */
+const HISTORY_LIMITS: HistoryLimits = { steps: 200, characters: 128 * 1024 * 1024, burstPauseMs: 1000 };
 const FIRST_DOC_TITLE = 'Clips';
 /** A document from the New button starts untitled, so the title input invites a name right away. */
 const NEW_DOC_TITLE = '';
@@ -41,6 +52,8 @@ const EVERYTHING_FILE_STEM = 'chatgpt-clips';
 const STORED_JSON_FILE_NAME = 'chatgpt-clip-editor-stored-data.json';
 /** The theme of a first run, and the one put back in place of a stored value that is not a choice. */
 const FIRST_RUN_THEME: ThemeChoice = 'system';
+/** The sidebar of a first run, and of a stored state that cannot be read. */
+const FIRST_RUN_SIDEBAR_COLLAPSED = false;
 
 type ScreenElements = {
   screen: HTMLElement;
@@ -59,6 +72,8 @@ type EditorPage = {
   drawer: DrawerElements;
   transfer: TransferElements;
   settings: SettingsElements;
+  shortcuts: ShortcutSettingsElements;
+  sidebar: SidebarElements;
 };
 
 main();
@@ -140,6 +155,30 @@ async function start(page: EditorPage, toasts: ToastHost): Promise<void> {
 
   // Read before the editor is shown, so a caption the user hid never flashes in.
   const display = await readDisplaySettings(chromeLocalStorage);
+  const shortcuts = await readShortcuts(chromeLocalStorage);
+  if (!shortcuts.ok) {
+    toasts.show({
+      message: `The saved keyboard shortcuts could not be read (${shortcuts.error}), so the original ones are in use. Changing one in Settings saves new ones.`,
+      kind: 'error',
+    });
+  }
+  const shortcutKeys = new ShortcutKeys({
+    storage: chromeLocalStorage,
+    shortcuts: shortcuts.ok ? shortcuts.shortcuts : FIRST_RUN_SHORTCUTS,
+  });
+  const sidebar = await readSidebarCollapsed({ storage: chromeLocalStorage, firstRun: FIRST_RUN_SIDEBAR_COLLAPSED });
+  if (!sidebar.ok) {
+    toasts.show({
+      message: `Whether the sidebar was collapsed could not be read (${sidebar.error}), so it is expanded.`,
+      kind: 'error',
+    });
+  }
+  startSidebar({
+    elements: page.sidebar,
+    storage: chromeLocalStorage,
+    toasts,
+    collapsed: sidebar.ok ? sidebar.collapsed : FIRST_RUN_SIDEBAR_COLLAPSED,
+  });
   startApp({
     shell: page.shell,
     docViewElements: page.docView,
@@ -154,6 +193,8 @@ async function start(page: EditorPage, toasts: ToastHost): Promise<void> {
     now: isoNow,
     today: todayStamp,
     typingSaveDelayMs: TYPING_SAVE_DELAY_MS,
+    historyLimits: HISTORY_LIMITS,
+    shortcutKeys,
     newDocTitle: NEW_DOC_TITLE,
     untitledLabel: UNTITLED_LABEL,
     previewChars: PREVIEW_CHARS,
@@ -163,6 +204,8 @@ async function start(page: EditorPage, toasts: ToastHost): Promise<void> {
     everythingTitle: EVERYTHING_TITLE,
     everythingFileStem: EVERYTHING_FILE_STEM,
   });
+
+  startShortcutSettings({ elements: page.shortcuts, keys: shortcutKeys, toasts });
 
   // Only the tab holding the lock gets here, so the settings have one writer too. A failure is
   // reported and leaves the rest of the editor working.
@@ -295,6 +338,8 @@ function queryPage(): EditorPage {
       titleInput: requireElement('ed-doc-title', HTMLInputElement),
       addTextButton: requireElement('ed-add-text', HTMLButtonElement),
       openTabsButton: requireElement('ed-open-tabs', HTMLButtonElement),
+      undoButton: requireElement('ed-undo', HTMLButtonElement),
+      redoButton: requireElement('ed-redo', HTMLButtonElement),
     },
     docView: { docArea: requireElement('ed-doc-area', HTMLDivElement) },
     drawer: {
@@ -324,6 +369,15 @@ function queryPage(): EditorPage {
       originCaptions: requireElement('ed-setting-origin-captions', HTMLInputElement),
       imageStatus: requireElement('ed-image-permission-status', HTMLSpanElement),
       imageButton: requireElement('ed-image-permission', HTMLButtonElement),
+    },
+    shortcuts: {
+      rows: requireElement('ed-shortcut-rows', HTMLDivElement),
+      note: requireElement('ed-shortcut-note', HTMLSpanElement),
+      resetButton: requireElement('ed-shortcut-reset', HTMLButtonElement),
+    },
+    sidebar: {
+      sidebar: requireElement('ed-sidebar', HTMLElement),
+      toggleButton: requireElement('ed-sidebar-toggle', HTMLButtonElement),
     },
   };
 }

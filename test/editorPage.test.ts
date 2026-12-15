@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Clip, Workspace } from '../src/model';
-import { WORKSPACE_FORMAT, WORKSPACE_VERSION, parseWorkspace } from '../src/model';
+import { FIRST_RUN_SHORTCUTS, WORKSPACE_FORMAT, WORKSPACE_VERSION, parseWorkspace } from '../src/model';
 import type { ListMessagesResponse } from '../src/protocol';
 import { CLIP_KEY_PREFIX, SETTINGS_KEY, WORKSPACE_KEY } from '../src/protocol';
 import { buildStandaloneHtml } from '../src/transfer/exportHtml';
@@ -48,6 +48,28 @@ type PermissionState = {
 };
 
 let harness: Harness;
+
+/**
+ * Every test opens the editor in the same jsdom window, so what an editor put on the document and
+ * the window outlives its test, and an old editor would answer the next one's keys.
+ */
+const pageListeners: (() => void)[] = [];
+for (const target of [document, window]) {
+  const add: EventTarget['addEventListener'] = target.addEventListener.bind(target);
+  const remove: EventTarget['removeEventListener'] = target.removeEventListener.bind(target);
+  target.addEventListener = (...listener: Parameters<EventTarget['addEventListener']>) => {
+    add(...listener);
+    pageListeners.push(() => {
+      remove(...listener);
+    });
+  };
+}
+
+/** Closes the page as a tab is closed: what still waits to be saved is written, and nothing listens any more. */
+function leavePage(): void {
+  window.dispatchEvent(new Event('pagehide'));
+  for (const remove of pageListeners.splice(0)) remove();
+}
 
 function copy<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -313,6 +335,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  leavePage();
   vi.restoreAllMocks();
 });
 
@@ -634,6 +657,488 @@ describe('groups of blocks', () => {
     expect(document.querySelector('.ed-source')).not.toBeNull();
     expect(section()?.classList.contains('ed-group-collapsed')).toBe(false);
     expect(groupTool('Collapse this group').getAttribute('aria-expanded')).toBe('true');
+  });
+});
+
+describe('splitting a block', () => {
+  const RESPONSE = 'Intro.\n\n## One\n\nFirst.\n\n- a\n- b\n\n## Two\n\nSecond.';
+
+  async function bootWithClip(markdown: string): Promise<void> {
+    await boot({
+      lockAvailable: true,
+      stored: {
+        [`${CLIP_KEY_PREFIX}clip-a`]: assistantClip({ id: 'clip-a', markdown, capturedAt: '2026-03-01T10:00:00.000Z' }),
+      },
+    });
+    await vi.waitFor(() => expect(blocks()).toHaveLength(1));
+  }
+
+  function blockAt(at: number): HTMLElement {
+    const block = blocks()[at];
+    if (block === undefined) throw new Error(`no block at ${String(at)}`);
+    return block;
+  }
+
+  function texts(): string[] {
+    return blocks().map((block) => String(block.querySelector('.cd-content')?.textContent).replace(/\s+/g, ' ').trim());
+  }
+
+  function groupLabels(): string[] {
+    return [...document.querySelectorAll('.ed-group-label')].map((label) => String(label.textContent));
+  }
+
+  it('splits a response beside Group into a group of its sections, then a section into its parts, and a list into its items', async () => {
+    await bootWithClip(RESPONSE);
+    const tools = [...blockAt(0).querySelectorAll('.ed-tool')].map((tool) => tool.textContent);
+    expect(tools.indexOf('Split')).toBe(tools.indexOf('Group') + 1);
+
+    toolNamed(blockAt(0), 'Split').click();
+    expect(texts()).toEqual(['Intro.', 'One First. a b', 'Two Second.']);
+    expect(groupLabels()).toEqual(['Group · 3 blocks']);
+    expect(toastTexts()).toContain('Split into 3 blocks');
+    expect(blocks().map((block) => String(block.querySelector('.ed-origin')?.textContent))).toEqual(
+      Array.from({ length: 3 }, () => 'assistant · Reserve prices'),
+    );
+
+    toolNamed(blockAt(1), 'Split').click();
+    expect(texts()).toEqual(['Intro.', 'One First.', 'a b', 'Two Second.']);
+    toolNamed(blockAt(2), 'Split').click();
+    expect(texts()).toEqual(['Intro.', 'One First.', 'a', 'b', 'Two Second.']);
+    expect(groupLabels()).toEqual(['Group · 5 blocks']);
+
+    document.querySelector<HTMLButtonElement>('.ed-group-tools button[title="Take these blocks out of the group"]')?.click();
+    expect(groupLabels()).toEqual([]);
+    expect(texts()).toEqual(['Intro.', 'One First.', 'a', 'b', 'Two Second.']);
+    await vi.waitFor(() => {
+      expect(parseWorkspace(harness.items[WORKSPACE_KEY]).docs[0]?.blocks.map((block) => block.markdown)).toEqual([
+        'Intro.',
+        '## One\n\nFirst.',
+        '- a',
+        '- b',
+        '## Two\n\nSecond.',
+      ]);
+    });
+  });
+
+  it('undoes a split from its toast, which is gone once something else was changed', async () => {
+    await bootWithClip(RESPONSE);
+    toolNamed(blockAt(0), 'Split').click();
+    clickToastAction('Undo');
+    expect(texts()).toEqual(['Intro. One First. a b Two Second.']);
+    expect(groupLabels()).toEqual([]);
+
+    toolNamed(blockAt(0), 'Split').click();
+    toolNamed(blockAt(2), '↑').click();
+    expect(texts()).toEqual(['Intro.', 'Two Second.', 'One First. a b']);
+    // The toast offered to undo the split; the latest change is now the move.
+    expect(document.querySelectorAll('#ed-toasts .ed-toast-action')).toHaveLength(0);
+  });
+
+  it('shows every piece of a collapsed block open', async () => {
+    await bootWithClip(RESPONSE);
+    toolNamed(blockAt(0), '▾').click();
+    toolNamed(blockAt(0), 'Split').click();
+    expect(blocks().map((block) => block.classList.contains('ed-collapsed'))).toEqual([false, false, false]);
+  });
+
+  it('is off, saying why, for a block of one part and for a block in a row, and follows an edit', async () => {
+    await bootWithClip('One paragraph.');
+    expect(toolNamed(blockAt(0), 'Split').disabled).toBe(true);
+    expect(toolNamed(blockAt(0), 'Split').title).toContain('only one part');
+
+    toolNamed(blockAt(0), 'Edit').click();
+    const area = document.querySelector<HTMLTextAreaElement>('.ed-source');
+    if (area === null) throw new Error('the block did not open for editing');
+    area.value = 'One paragraph.\n\nAnd another.';
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+    toolNamed(blockAt(0), 'Done').click();
+    expect(toolNamed(blockAt(0), 'Split').disabled).toBe(false);
+
+    toolNamed(blockAt(0), '+').click();
+    toolNamed(blockAt(1), 'Done').click();
+    toolNamed(blockAt(1), 'Beside').click();
+    expect(toolNamed(blockAt(0), 'Split').disabled).toBe(true);
+    expect(toolNamed(blockAt(0), 'Split').title).toContain('line of its own');
+    toolNamed(blockAt(1), 'Below').click();
+    expect(toolNamed(blockAt(0), 'Split').disabled).toBe(false);
+  });
+});
+
+describe('undo and redo', () => {
+  const SHORTCUTS_KEY = 'shortcuts';
+
+  async function bootWithClips(markdowns: string[], stored: Record<string, unknown>): Promise<void> {
+    const clips = Object.fromEntries(
+      markdowns.map((markdown, at) => [
+        `${CLIP_KEY_PREFIX}clip-${String(at)}`,
+        assistantClip({ id: `clip-${String(at)}`, markdown, capturedAt: `2026-03-01T10:00:0${String(at)}.000Z` }),
+      ]),
+    );
+    await boot({ lockAvailable: true, stored: { ...stored, ...clips } });
+    await vi.waitFor(() => expect(blocks()).toHaveLength(markdowns.length));
+    await vi.waitFor(() => expect(element('ed-image-permission', HTMLButtonElement).textContent).not.toBe(''));
+  }
+
+  function texts(): string[] {
+    return blocks().map((block) => String(block.querySelector('.cd-content')?.textContent).replace(/\s+/g, ' ').trim());
+  }
+
+  function blockAt(at: number): HTMLElement {
+    const block = blocks()[at];
+    if (block === undefined) throw new Error(`no block at ${String(at)}`);
+    return block;
+  }
+
+  function undoButton(): HTMLButtonElement {
+    return element('ed-undo', HTMLButtonElement);
+  }
+
+  function redoButton(): HTMLButtonElement {
+    return element('ed-redo', HTMLButtonElement);
+  }
+
+  function source(): HTMLTextAreaElement {
+    const area = document.querySelector<HTMLTextAreaElement>('.ed-source');
+    if (area === null) throw new Error('no block is being edited');
+    return area;
+  }
+
+  type Press = { key: string; code: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; modifierAltGraph: boolean };
+  const PLAIN: Press = { key: '', code: '', ctrlKey: false, shiftKey: false, altKey: false, modifierAltGraph: false };
+  const CTRL_Z: Press = { ...PLAIN, key: 'z', code: 'KeyZ', ctrlKey: true };
+  const CTRL_Y: Press = { ...PLAIN, key: 'y', code: 'KeyY', ctrlKey: true };
+  const CTRL_SHIFT_Z: Press = { ...PLAIN, key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true };
+
+  /** Presses keys on an element; true when the page took them and the browser does nothing more with them. */
+  function press(target: Element, keys: Press): boolean {
+    return !target.dispatchEvent(new KeyboardEvent('keydown', { ...keys, bubbles: true, cancelable: true }));
+  }
+
+  /** Types at the end of the source, one `input` event per character, as the browser reports typing. */
+  function type(text: string): void {
+    const area = source();
+    for (const character of text) {
+      area.value += character;
+      const inputType = character === '\n' ? 'insertLineBreak' : 'insertText';
+      area.dispatchEvent(new InputEvent('input', { bubbles: true, inputType }));
+    }
+  }
+
+  it('steps back through every change and forward again, with the keys and with the buttons', async () => {
+    await bootWithClips(['one', 'two', 'three'], {});
+    toolNamed(blockAt(0), '↓').click();
+    toolNamed(blockAt(2), 'Delete').click();
+    toolNamed(blockAt(0), 'Group').click();
+    const title = element('ed-doc-title', HTMLInputElement);
+    title.value = 'Renamed';
+    title.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+    expect(undoButton().title).toBe('Undo renaming the document (Ctrl+Z)');
+    expect(redoButton().title).toBe('Nothing to redo (Ctrl+Y)');
+    expect(redoButton().disabled).toBe(true);
+
+    expect(press(document.body, CTRL_Z)).toBe(true);
+    expect(title.value).toBe('Clips');
+    expect(document.querySelector('.cd-doc-title')?.textContent).toBe('Clips');
+    expect(document.querySelectorAll('.ed-group')).toHaveLength(1);
+    undoButton().click();
+    expect(document.querySelectorAll('.ed-group')).toHaveLength(0);
+    press(document.body, CTRL_Z);
+    expect(texts()).toEqual(['two', 'one', 'three']);
+    expect(blockAt(2).classList.contains('ed-flash')).toBe(true);
+    press(document.body, CTRL_Z);
+    expect(texts()).toEqual(['one', 'two', 'three']);
+    expect(undoButton().title).toBe('Undo adding 3 responses (Ctrl+Z)');
+    expect(redoButton().title).toBe('Redo moving a block (Ctrl+Y)');
+
+    press(document.body, CTRL_Y);
+    press(document.body, CTRL_SHIFT_Z);
+    redoButton().click();
+    expect(texts()).toEqual(['two', 'one']);
+    expect(document.querySelectorAll('.ed-group')).toHaveLength(1);
+    press(document.body, CTRL_Y);
+    expect(title.value).toBe('Renamed');
+    expect(redoButton().disabled).toBe(true);
+    await vi.waitFor(() => {
+      const stored = parseWorkspace(harness.items[WORKSPACE_KEY]).docs[0];
+      expect([stored?.title, stored?.blocks.map((block) => block.markdown)]).toEqual(['Renamed', ['two', 'one']]);
+    });
+  });
+
+  it('undoes typing in the open source a line at a time, with the caret where the text changed', async () => {
+    await bootWithClips(['start end'], {});
+    toolNamed(blockAt(0), 'Edit').click();
+    const area = source();
+    type(' one');
+    type('\ntwo');
+    expect(area.value).toBe('start end one\ntwo');
+    expect(undoButton().title).toBe('Undo typing (Ctrl+Z)');
+
+    expect(press(area, CTRL_Z)).toBe(true);
+    expect(source()).toBe(area);
+    expect(area.value).toBe('start end one');
+    expect(document.querySelector('.ed-preview')?.textContent).toContain('start end one');
+    expect(document.activeElement).toBe(area);
+
+    // Text put in the middle: after undo and redo the caret is where the text changed, not at the end.
+    press(area, CTRL_Z);
+    area.value = 'start middle end';
+    area.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+    expect(undoButton().title).toBe('Undo pasting (Ctrl+Z)');
+    press(area, CTRL_Z);
+    expect([area.value, area.selectionStart]).toEqual(['start end', 'start '.length]);
+    press(area, CTRL_Y);
+    expect([area.value, area.selectionStart]).toEqual(['start middle end', 'start middle '.length]);
+
+    // With the source closed, the same step is undone in the drawn block.
+    press(area, { ...PLAIN, key: 'Escape', code: 'Escape' });
+    press(document.body, CTRL_Z);
+    expect(texts()).toEqual(['start end']);
+    expect(blockAt(0).classList.contains('ed-flash')).toBe(true);
+  });
+
+  it('keeps the open source in step when undo changes more than its text, and closes it with its block', async () => {
+    await bootWithClips(['Intro.\n\nMore.'], {});
+    toolNamed(blockAt(0), 'Split').click();
+    toolNamed(blockAt(0), 'Edit').click();
+    expect(source().value).toBe('Intro.');
+
+    press(source(), CTRL_Z);
+    // The block is whole again, and so is its source: typing on must not write the piece over it.
+    expect(source().value).toBe('Intro.\n\nMore.');
+    type('!');
+    press(source(), { ...PLAIN, key: 'Escape', code: 'Escape' });
+    expect(texts()).toEqual(['Intro. More.!']);
+
+    element('ed-add-text', HTMLButtonElement).click();
+    expect(source().value).toBe('');
+    press(source(), CTRL_Z);
+    expect(document.querySelector('.ed-source')).toBeNull();
+    expect(texts()).toEqual(['Intro. More.!']);
+  });
+
+  it('leaves the rest of the document as it is drawn when only one block reads differently', async () => {
+    await bootWithClips(['one', 'two'], {});
+    toolNamed(blockAt(0), 'Edit').click();
+    type('!');
+    press(source(), { ...PLAIN, key: 'Escape', code: 'Escape' });
+    const other = blockAt(1);
+    press(document.body, CTRL_Z);
+    expect(texts()).toEqual(['one', 'two']);
+    expect(blockAt(1)).toBe(other);
+  });
+
+  it('goes to the document a step was done in, and brings a deleted document back', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await bootWithClips(['one'], {});
+    toolNamed(blockAt(0), 'Delete').click();
+    element('ed-new-doc', HTMLButtonElement).click();
+    expect(document.querySelectorAll('.ed-doc-row')).toHaveLength(2);
+    const title = element('ed-doc-title', HTMLInputElement);
+
+    press(document.body, CTRL_Z);
+    expect(document.querySelectorAll('.ed-doc-row')).toHaveLength(1);
+    expect(title.value).toBe('Clips');
+    press(document.body, CTRL_Y);
+    expect(title.value).toBe('');
+
+    document.querySelectorAll<HTMLButtonElement>('.ed-doc-delete')[0]?.click();
+    expect(document.querySelectorAll('.ed-doc-row')).toHaveLength(1);
+    press(document.body, CTRL_Z);
+    expect(title.value).toBe('Clips');
+    press(document.body, CTRL_Z);
+    press(document.body, CTRL_Z);
+    expect(texts()).toEqual(['one']);
+  });
+
+  it("takes over the browser's own undo of a field, and keeps the focus when the buttons are pressed", async () => {
+    await bootWithClips(['one'], {});
+    toolNamed(blockAt(0), 'Edit').click();
+    type(' more');
+    const area = source();
+    const fromMenu = new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'historyUndo' });
+    expect(area.dispatchEvent(fromMenu)).toBe(false);
+    expect(area.value).toBe('one');
+    expect(area.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'historyRedo' }))).toBe(false);
+    expect(area.value).toBe('one more');
+
+    const pressed = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    expect(undoButton().dispatchEvent(pressed)).toBe(false);
+  });
+
+  it('finds the keys on a keyboard without Latin letters, and leaves AltGr and unfinished characters alone', async () => {
+    await bootWithClips(['one', 'two'], {});
+    toolNamed(blockAt(0), 'Delete').click();
+    // A Persian layout: the key that is Z on a Latin one types ظ.
+    expect(press(document.body, { ...CTRL_Z, key: 'ظ' })).toBe(true);
+    expect(texts()).toEqual(['one', 'two']);
+    expect(press(document.body, { ...PLAIN, key: 'z', code: 'KeyZ' })).toBe(false);
+    const composing = new KeyboardEvent('keydown', { ...CTRL_Y, bubbles: true, cancelable: true, isComposing: true });
+    expect(document.body.dispatchEvent(composing)).toBe(true);
+    expect(texts()).toEqual(['one', 'two']);
+  });
+
+  it('puts the caret of the title field where an undo or a redo changed the title', async () => {
+    await bootWithClips([], {});
+    const title = element('ed-doc-title', HTMLInputElement);
+    title.focus();
+    title.value = 'My Clips';
+    title.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+    press(title, CTRL_Z);
+    expect([title.value, title.selectionStart]).toEqual(['Clips', 0]);
+    press(title, CTRL_Y);
+    expect([title.value, title.selectionStart, title.selectionEnd]).toEqual(['My Clips', 3, 3]);
+  });
+
+  it('leaves a sign typed with AltGr, which Windows reports as Ctrl+Alt, to the text', async () => {
+    const undo = [{ ctrl: true, alt: true, shift: false, key: 'Q' }, null];
+    await boot({ lockAvailable: true, stored: { [SHORTCUTS_KEY]: { ...FIRST_RUN_SHORTCUTS, undo } } });
+    await vi.waitFor(() => expect(appIsVisible()).toBe(true));
+    const ctrlAltQ: Press = { ...PLAIN, key: 'q', code: 'KeyQ', ctrlKey: true, altKey: true };
+    expect(press(document.body, { ...ctrlAltQ, modifierAltGraph: true })).toBe(false);
+    expect(press(document.body, ctrlAltQ)).toBe(true);
+  });
+
+  describe('the keys in Settings', () => {
+    function keyButtons(): HTMLButtonElement[] {
+      return [...document.querySelectorAll<HTMLButtonElement>('#ed-shortcut-rows .ed-key')];
+    }
+
+    function keyButton(at: number): HTMLButtonElement {
+      const button = keyButtons()[at];
+      if (button === undefined) throw new Error(`no key button at ${String(at)}`);
+      return button;
+    }
+
+    function labels(): (string | null)[] {
+      return keyButtons().map((button) => button.textContent);
+    }
+
+    function note(): string {
+      return String(element('ed-shortcut-note', HTMLSpanElement).textContent);
+    }
+
+    const ORIGINAL = ['Ctrl+Z', '—', 'Ctrl+Y', 'Ctrl+Shift+Z', 'Ctrl+Enter', '—'];
+    const ALT_U: Press = { ...PLAIN, key: 'u', code: 'KeyU', altKey: true };
+
+    it('changes the keys of a command at once, names them on the buttons, and keeps them after a reload', async () => {
+      await bootWithClips(['one'], {});
+      element('ed-settings', HTMLButtonElement).click();
+      expect(labels()).toEqual(ORIGINAL);
+      expect([...document.querySelectorAll('.ed-shortcut-name')].map((name) => name.textContent)).toEqual([
+        'Undo',
+        'Redo',
+        'Finish editing',
+      ]);
+
+      keyButton(0).click();
+      expect(keyButton(0).textContent).toBe('Press keys…');
+      expect(press(keyButton(0), { ...PLAIN, key: 'Alt', code: 'AltLeft', altKey: true })).toBe(true);
+      press(keyButton(0), ALT_U);
+      expect(labels()).toEqual(['Alt+U', ...ORIGINAL.slice(1)]);
+      expect(undoButton().title).toBe('Undo adding a response (Alt+U)');
+
+      toolNamed(blockAt(0), 'Delete').click();
+      expect(press(document.body, CTRL_Z)).toBe(false);
+      expect(blocks()).toHaveLength(0);
+      expect(press(document.body, ALT_U)).toBe(true);
+      expect(texts()).toEqual(['one']);
+
+      await vi.waitFor(() => expect(harness.items[SHORTCUTS_KEY]).toBeDefined());
+      const stored = copy(harness.items);
+      leavePage();
+      await boot({ lockAvailable: true, stored });
+      await vi.waitFor(() => expect(appIsVisible()).toBe(true));
+      expect(labels()).toEqual(['Alt+U', ...ORIGINAL.slice(1)]);
+
+      element('ed-shortcut-reset', HTMLButtonElement).click();
+      expect(labels()).toEqual(ORIGINAL);
+    });
+
+    it('refuses plain keys and keys in use, saying why, while waiting; Backspace empties a box and Escape keeps it', async () => {
+      await bootWithClips(['one'], {});
+      element('ed-settings', HTMLButtonElement).click();
+      keyButton(1).click();
+      press(keyButton(1), { ...PLAIN, key: 'u', code: 'KeyU' });
+      expect(note()).toContain('Hold Ctrl or Alt');
+      // Ctrl+Y is redo everywhere else; here it is an answer, which is refused.
+      press(keyButton(1), CTRL_Y);
+      expect(note()).toContain('Ctrl+Y is already used for “Redo”');
+      expect(keyButton(1).textContent).toBe('Press keys…');
+      press(keyButton(1), { ...PLAIN, key: 'F2', code: 'F2' });
+      expect(labels()).toEqual(['Ctrl+Z', 'F2', ...ORIGINAL.slice(2)]);
+
+      keyButton(2).click();
+      press(keyButton(2), { ...PLAIN, key: 'Escape', code: 'Escape' });
+      expect(labels()).toEqual(['Ctrl+Z', 'F2', ...ORIGINAL.slice(2)]);
+      expect(element('ed-settings-panel', HTMLDivElement).hidden).toBe(false);
+
+      keyButton(2).click();
+      press(keyButton(2), { ...PLAIN, key: 'Backspace', code: 'Backspace' });
+      expect(labels()).toEqual(['Ctrl+Z', 'F2', '—', ...ORIGINAL.slice(3)]);
+      expect(redoButton().title).toBe('Nothing to redo (Ctrl+Shift+Z)');
+
+      keyButton(4).click();
+      keyButton(4).blur();
+      expect(labels()).toEqual(['Ctrl+Z', 'F2', '—', ...ORIGINAL.slice(3)]);
+      await vi.waitFor(() => {
+        expect(harness.items[SHORTCUTS_KEY]).toEqual({
+          undo: [{ ctrl: true, alt: false, shift: false, key: 'Z' }, { ctrl: false, alt: false, shift: false, key: 'F2' }],
+          redo: [null, { ctrl: true, alt: false, shift: true, key: 'Z' }],
+          finishEditing: [{ ctrl: true, alt: false, shift: false, key: 'Enter' }, null],
+        });
+      });
+    });
+
+    it('does not run a command with the keys it was just given while they are still held', async () => {
+      await bootWithClips(['one', 'two'], {});
+      toolNamed(blockAt(0), 'Delete').click();
+      toolNamed(blockAt(0), 'Delete').click();
+      keyButton(0).click();
+      press(keyButton(0), ALT_U);
+      const repeated = (): KeyboardEvent => new KeyboardEvent('keydown', { ...ALT_U, bubbles: true, cancelable: true, repeat: true });
+      keyButton(0).dispatchEvent(repeated());
+      keyButton(0).dispatchEvent(repeated());
+      expect(texts()).toEqual([]);
+
+      // Let go and pressed again, they do what they are for, as often as they repeat.
+      keyButton(0).dispatchEvent(new KeyboardEvent('keyup', { ...ALT_U, bubbles: true }));
+      press(keyButton(0), ALT_U);
+      expect(texts()).toEqual(['two']);
+      keyButton(0).dispatchEvent(repeated());
+      expect(texts()).toEqual(['one', 'two']);
+    });
+
+    it('finishes editing with the chosen keys, which the Done tool names', async () => {
+      await bootWithClips(['one'], {});
+      toolNamed(blockAt(0), 'Edit').click();
+      expect(toolNamed(blockAt(0), 'Done').title).toBe('Finish editing (Ctrl+Enter or Esc)');
+      keyButton(4).click();
+      press(keyButton(4), { ...PLAIN, key: 's', code: 'KeyS', ctrlKey: true });
+      expect(toolNamed(blockAt(0), 'Done').title).toBe('Finish editing (Ctrl+S or Esc)');
+
+      expect(press(source(), { ...PLAIN, key: 'Enter', code: 'Enter', ctrlKey: true })).toBe(false);
+      expect(press(source(), { ...PLAIN, key: 's', code: 'KeyS', ctrlKey: true })).toBe(true);
+      expect(document.querySelector('.ed-source')).toBeNull();
+      // With no block open there is nothing to finish, and the keys are the browser's.
+      expect(press(document.body, { ...PLAIN, key: 's', code: 'KeyS', ctrlKey: true })).toBe(false);
+    });
+
+    it('puts the keys back and says so when they cannot be saved', async () => {
+      await bootWithClips(['one'], {});
+      harness.failWriteOf(SHORTCUTS_KEY, 'QUOTA_BYTES quota exceeded');
+      keyButton(0).click();
+      press(keyButton(0), ALT_U);
+      await vi.waitFor(() => expect(labels()).toEqual(ORIGINAL));
+      expect(toastTexts()).toContain('The shortcut could not be saved: QUOTA_BYTES quota exceeded');
+    });
+
+    it('reports stored shortcuts it cannot read and runs on the original ones', async () => {
+      await bootWithClips(['one'], { [SHORTCUTS_KEY]: { undo: [null, null] } });
+      expect(toastTexts().join()).toContain('keyboard shortcuts could not be read (shortcuts: missing key "redo")');
+      expect(labels()).toEqual(ORIGINAL);
+      expect(press(document.body, CTRL_Z)).toBe(true);
+      expect(blocks()).toHaveLength(0);
+    });
   });
 });
 
@@ -988,6 +1493,59 @@ describe('the theme control', () => {
     ]);
     expect(themeInForce()).toEqual({ attribute: 'system', control: 'system' });
     expect(window.localStorage.getItem(THEME_KEY)).toBe('system');
+  });
+});
+
+describe('the sidebar', () => {
+  const SIDEBAR_KEY = 'sidebarCollapsed';
+
+  function toggleButton(): HTMLButtonElement {
+    return element('ed-sidebar-toggle', HTMLButtonElement);
+  }
+
+  function isCollapsed(): boolean {
+    return element('ed-sidebar', HTMLElement).classList.contains('ed-sidebar-collapsed');
+  }
+
+  async function bootShown(stored: Record<string, unknown>): Promise<void> {
+    await boot({ lockAvailable: true, stored });
+    await vi.waitFor(() => expect(appIsVisible()).toBe(true));
+  }
+
+  it('collapses and expands with one button, and is as it was left after a reload', async () => {
+    await bootShown({});
+    expect(isCollapsed()).toBe(false);
+    expect(toggleButton().title).toBe('Collapse the sidebar');
+    expect(SIDEBAR_KEY in harness.items).toBe(false);
+
+    toggleButton().click();
+    expect(isCollapsed()).toBe(true);
+    expect(toggleButton().title).toBe('Expand the sidebar');
+    expect(toggleButton().getAttribute('aria-expanded')).toBe('false');
+    await vi.waitFor(() => expect(harness.items[SIDEBAR_KEY]).toBe(true));
+
+    const stored = copy(harness.items);
+    leavePage();
+    await bootShown(stored);
+    expect(isCollapsed()).toBe(true);
+    toggleButton().click();
+    expect(isCollapsed()).toBe(false);
+    await vi.waitFor(() => expect(harness.items[SIDEBAR_KEY]).toBe(false));
+  });
+
+  it('says so when its state cannot be read or saved, and works on', async () => {
+    await bootShown({ [SIDEBAR_KEY]: 'yes' });
+    expect(isCollapsed()).toBe(false);
+    expect(toastTexts()).toEqual([
+      'Whether the sidebar was collapsed could not be read (expected true or false, got "yes"), so it is expanded.',
+    ]);
+
+    harness.failWriteOf(SIDEBAR_KEY, 'QUOTA_BYTES quota exceeded');
+    toggleButton().click();
+    await vi.waitFor(() =>
+      expect(toastTexts()).toContain('The sidebar’s state could not be saved: QUOTA_BYTES quota exceeded'),
+    );
+    expect(isCollapsed()).toBe(true);
   });
 });
 

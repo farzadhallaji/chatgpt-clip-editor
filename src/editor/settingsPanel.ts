@@ -1,7 +1,8 @@
 /**
  * The toolbar's Settings panel: whether chat tabs start with their clipping tools shown, the part
  * checkboxes they draw, whether blocks show where they came from, how wide the document is, and the
- * optional permission that lets the extension copy pictures ChatGPT serves from other sites.
+ * optional permission that lets the extension copy pictures ChatGPT serves from other sites. The
+ * keyboard shortcuts, in the same panel, are ./shortcutSettings.ts.
  *
  * The caption switch and the width are the editor's own display settings (see `DisplaySettings`),
  * written together as one value. They are read before the editor is first shown, so nothing jumps

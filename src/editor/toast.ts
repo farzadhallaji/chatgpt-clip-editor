@@ -8,7 +8,8 @@ type ToastKind = 'info' | 'error';
 
 export type ToastHost = {
   show(notice: { message: string; kind: ToastKind }): void;
-  showWithAction(notice: { message: string; actionLabel: string; onAction: () => void }): void;
+  /** Returns a function that takes the toast away before its time, for an action that is no longer on offer. */
+  showWithAction(notice: { message: string; actionLabel: string; onAction: () => void }): () => void;
 };
 
 type ToastHostConfig = {
@@ -21,7 +22,7 @@ export function createToastHost(config: ToastHostConfig): ToastHost {
     message: string;
     kind: ToastKind;
     action: { label: string; run: () => void } | null;
-  }): void {
+  }): () => void {
     const toast = document.createElement('div');
     toast.className = parts.kind === 'error' ? 'ed-toast ed-toast-error' : 'ed-toast';
     toast.setAttribute('role', parts.kind === 'error' ? 'alert' : 'status');
@@ -34,6 +35,10 @@ export function createToastHost(config: ToastHostConfig): ToastHost {
     const timer = setTimeout(() => {
       toast.remove();
     }, config.timeoutMs);
+    const dismiss = (): void => {
+      clearTimeout(timer);
+      toast.remove();
+    };
 
     if (parts.action !== null) {
       const run = parts.action.run;
@@ -42,26 +47,23 @@ export function createToastHost(config: ToastHostConfig): ToastHost {
       action.className = 'ed-toast-action';
       action.textContent = parts.action.label;
       action.addEventListener('click', () => {
-        clearTimeout(timer);
-        toast.remove();
+        dismiss();
         run();
       });
       toast.append(action);
     }
 
-    const dismiss = document.createElement('button');
-    dismiss.type = 'button';
-    dismiss.className = 'ed-toast-close';
-    dismiss.textContent = '×';
-    dismiss.title = 'Dismiss';
-    dismiss.setAttribute('aria-label', 'Dismiss');
-    dismiss.addEventListener('click', () => {
-      clearTimeout(timer);
-      toast.remove();
-    });
-    toast.append(dismiss);
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'ed-toast-close';
+    close.textContent = '×';
+    close.title = 'Dismiss';
+    close.setAttribute('aria-label', 'Dismiss');
+    close.addEventListener('click', dismiss);
+    toast.append(close);
 
     config.container.append(toast);
+    return dismiss;
   }
 
   return {
@@ -69,7 +71,7 @@ export function createToastHost(config: ToastHostConfig): ToastHost {
       add({ message: notice.message, kind: notice.kind, action: null });
     },
     showWithAction(notice) {
-      add({
+      return add({
         message: notice.message,
         kind: 'info',
         action: { label: notice.actionLabel, run: notice.onAction },

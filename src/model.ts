@@ -1,10 +1,10 @@
 /**
  * Data model shared by the content script, the background worker, the editor and export/import.
  *
- * Everything persisted or exported is a Workspace. parseWorkspace, parseClip, parseSettings and
- * parseDisplaySettings are the only gates for data that comes from storage or from an imported file:
- * missing keys, unknown keys and wrong types are rejected with a WorkspaceFormatError that names the
- * offending path.
+ * Everything persisted or exported is a Workspace. parseWorkspace, parseClip, parseSettings,
+ * parseDisplaySettings and parseShortcuts are the only gates for data that comes from storage or
+ * from an imported file: missing keys, unknown keys and wrong types are rejected with a
+ * WorkspaceFormatError that names the offending path.
  */
 
 export const WORKSPACE_FORMAT = 'chatgpt-clip-editor/workspace';
@@ -238,6 +238,83 @@ export function parseDocumentWidth(value: unknown, path: string): DocumentWidth 
     throw new WorkspaceFormatError(path, `expected one of ${DOCUMENT_WIDTHS.join(', ')}, got ${JSON.stringify(value)}`);
   }
   return found;
+}
+
+/** The editor's commands that have keys, in the order the Settings panel lists them. */
+export const SHORTCUT_COMMANDS = ['undo', 'redo', 'finishEditing'] as const;
+export type ShortcutCommand = (typeof SHORTCUT_COMMANDS)[number];
+
+/**
+ * Keys pressed together. `ctrl` is Ctrl, or Cmd on a Mac keyboard. `key` is the name
+ * src/editor/shortcuts.ts gives the last key: a capital letter, a digit or sign, or a name such as
+ * `Enter` or `F2`.
+ */
+export type KeyCombination = { ctrl: boolean; alt: boolean; shift: boolean; key: string };
+
+/** Each command has two places for keys and answers to both; null is an empty place. */
+export type CommandKeys = [KeyCombination | null, KeyCombination | null];
+export type Shortcuts = Record<ShortcutCommand, CommandKeys>;
+
+/** The keys of an editor whose shortcuts were never changed; Settings can put them back. */
+export const FIRST_RUN_SHORTCUTS: Shortcuts = {
+  undo: [{ ctrl: true, alt: false, shift: false, key: 'Z' }, null],
+  redo: [
+    { ctrl: true, alt: false, shift: false, key: 'Y' },
+    { ctrl: true, alt: false, shift: true, key: 'Z' },
+  ],
+  finishEditing: [{ ctrl: true, alt: false, shift: false, key: 'Enter' }, null],
+};
+
+/**
+ * Whether keys can be a shortcut: with Ctrl or Alt, or a function key. Anything else is typing, or
+ * moves around the page.
+ */
+export function canBeShortcut(keys: KeyCombination): boolean {
+  return keys.ctrl || keys.alt || /^F([1-9]|1[0-9]|2[0-4])$/.test(keys.key);
+}
+
+export function sameKeys(left: KeyCombination, right: KeyCombination): boolean {
+  return left.key === right.key && left.ctrl === right.ctrl && left.alt === right.alt && left.shift === right.shift;
+}
+
+/** The gate for a stored shortcuts value: every command with both places, no keys used twice. */
+export function parseShortcuts(value: unknown): Shortcuts {
+  const rec = expectRecord(value, 'shortcuts', SHORTCUT_COMMANDS);
+  const shortcuts: Shortcuts = {
+    undo: parseCommandKeys(rec.undo, 'shortcuts.undo'),
+    redo: parseCommandKeys(rec.redo, 'shortcuts.redo'),
+    finishEditing: parseCommandKeys(rec.finishEditing, 'shortcuts.finishEditing'),
+  };
+  const used: KeyCombination[] = [];
+  for (const command of SHORTCUT_COMMANDS) {
+    for (const keys of shortcuts[command]) {
+      if (keys === null) continue;
+      if (used.some((other) => sameKeys(other, keys))) {
+        throw new WorkspaceFormatError(`shortcuts.${command}`, `the keys ${JSON.stringify(keys)} are used twice`);
+      }
+      used.push(keys);
+    }
+  }
+  return shortcuts;
+}
+
+function parseCommandKeys(value: unknown, path: string): CommandKeys {
+  const places = expectArray(value, path);
+  if (places.length !== 2) throw new WorkspaceFormatError(path, `expected 2 places for keys, got ${String(places.length)}`);
+  return [parseKeyCombination(places[0], `${path}[0]`), parseKeyCombination(places[1], `${path}[1]`)];
+}
+
+function parseKeyCombination(value: unknown, path: string): KeyCombination | null {
+  if (value === null) return null;
+  const rec = expectRecord(value, path, ['ctrl', 'alt', 'shift', 'key']);
+  const keys: KeyCombination = {
+    ctrl: expectBoolean(rec.ctrl, `${path}.ctrl`),
+    alt: expectBoolean(rec.alt, `${path}.alt`),
+    shift: expectBoolean(rec.shift, `${path}.shift`),
+    key: expectNonEmptyString(rec.key, `${path}.key`),
+  };
+  if (!canBeShortcut(keys)) throw new WorkspaceFormatError(path, 'a shortcut needs Ctrl or Alt, or a function key');
+  return keys;
 }
 
 export class WorkspaceFormatError extends Error {

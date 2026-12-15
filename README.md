@@ -21,6 +21,9 @@ to PDF.
 - **Edit with a live preview.** Each block opens its source next to the rendered result. Paste or
   drop a picture into it, or paste one straight onto the page as a block of its own.
 - **Resize pictures and diagrams** by dragging their corner.
+- **Split a long answer** into smaller blocks with one press: by its headings first, then finer.
+- **Undo and redo everything**, many steps back, typing and block changes alike, with **Ctrl+Z** and
+  **Ctrl+Y** or keys of your own.
 - **Lay out the document:** put blocks side by side in equal columns, group blocks into a framed
   section that moves and collapses as one, and choose how wide the text runs.
 - **Save it your way.** One HTML file that renders offline and can be imported again, a ZIP of
@@ -135,17 +138,26 @@ open tabs** drawer offers a **Reload tab** button for it.
 - **From open tabs** lists every open `chatgpt.com` tab with its messages: **Add** takes one message,
   **Add all responses** takes every assistant message of that conversation.
 - The sidebar switches documents, **New** adds one, **×** deletes one (never the last one, and with a
-  confirmation). The title field names the active document; **+ Text block** adds a block of your
+  confirmation). The button at its top left collapses it to a narrow strip and expands it again; it
+  stays as you left it. The title field names the active document; **+ Text block** adds a block of your
   own.
 - A block's hover tools are **▾** (collapse), **Edit**, the copy tool (two overlapping squares),
-  **↑**, **↓**, **+** (insert a text block below), **Beside**, **Group** and **Delete** (with an
-  **Undo** toast). Double-clicking a block edits it too.
+  **↑**, **↓**, **+** (insert a text block below), **Beside**, **Group**, **Split** and **Delete**
+  (the last two with an **Undo** toast, until the next change). Double-clicking a block edits it too.
+- **Undo** and **Redo** are the two arrows left of the theme control, and **Ctrl+Z** and **Ctrl+Y** (or
+  **Ctrl+Shift+Z**; Cmd on a Mac). They step through every change in the order you made them: typing,
+  pictures, clips that arrived, moving, grouping, splitting and deleting blocks, renaming, adding and
+  deleting documents, and imports. Pointing at an arrow says what it would undo or redo. Typing goes
+  back a line at a time, or to the last pause of a second. The change is scrolled into view, also when
+  it was in another document. A new change ends what can be redone. The last 200 steps are kept, fewer
+  when they hold very large pictures, until the editor tab is closed or reloaded. Settings and
+  collapsing are not steps.
 - The copy tool opens **Copy as Markdown** (the block's source, as you would edit it) and **Copy as
   LaTeX** (the block as LaTeX for pdfLaTeX, without a preamble; see
   [LaTeX](#latex)). A block with pictures copies the `\includegraphics` lines that name them; the
   picture files themselves come with **Export → This document (LaTeX)**, under the same names.
-  **Ctrl/Cmd+Enter**, **Esc** or **Done** finishes. Typing is saved after a short pause, and
-  finishing saves as well.
+- While a block is being edited, **Ctrl+Enter** (Cmd on a Mac), **Esc** or **Done** finishes. Typing is
+  saved after a short pause, also while the block stays open.
 - **Pictures:** while a block is being edited, paste a picture into its source (**Ctrl/Cmd+V**),
   drop an image file on it, or pick files with **Image…**; each goes in at the cursor as a
   `data:` picture of its own paragraph. A picture pasted on the page while nothing is being edited
@@ -171,6 +183,13 @@ open tabs** drawer offers a **Reload tab** button for it.
   **+** adds a block to it; a block outside moves past a whole group in one step. A row can sit in a
   group, but never reaches out of one. Groups are saved and exported; paper and an exported file
   show the blocks without the frame.
+- **Split** cuts a block into smaller ones, which come out as a group; **Ungroup** sets them free. The
+  first press cuts at the highest headings that divide the block, or, without any, at every
+  paragraph, list, table, formula, code block and picture. A heading stays with the part after it,
+  unless those two are the whole block, and a block that is one list is cut into its items, which
+  keep their numbers. Press **Split** again on a piece to cut that one finer. Nothing is cut in the
+  middle of a formula, a table or a code block. The pieces of a block that was in a group stay in
+  that group. A block in a row has to go on a line of its own first.
 - A caption under each block says where it came from and links to the conversation. It is printed
   too, unless you turn it off; exported files leave it out.
 - **Settings** has four switches: **Clipping tools in ChatGPT tabs** (whether a tab starts with
@@ -181,6 +200,11 @@ open tabs** drawer offers a **Reload tab** button for it.
 - **Document width** in **Settings** sets how wide the text runs on screen: **Narrow**, **Normal**,
   **Wide**, **Extra wide** or **Full window**. Wider text takes fewer lines. Exported files open at
   the width you chose; printing always uses the width of the page.
+- **Keyboard shortcuts** in **Settings** lists the keys of **Undo**, **Redo** and **Finish editing**,
+  up to two for each. Press a box, then the new keys: Ctrl or Alt with another key, or a function
+  key. **Backspace** leaves the box empty, **Esc** keeps it as it was, and keys another command has
+  are refused. Keys the browser keeps for itself, such as **Ctrl+T**, never reach the page. **Use the
+  original keys** puts all of them back.
 - The **theme** control offers **System theme** (follow the operating system), **Light theme** and
   **Night theme**, and remembers your choice.
 
@@ -266,6 +290,8 @@ npm run e2e         # builds dist/, then drives it in Playwright's Chromium agai
 `npm run e2e` needs Playwright's Chromium (`npx playwright install chromium`). It covers capture
 from two ChatGPT DOM shapes, the open-tabs drawer, editing and reload, collapsing a long block
 (measured on screen and in print), a group (its frame, moving, collapsing, print without the frame),
+splitting a response into its sections, parts and list items and undoing it, undo and redo of typing
+and block changes with keys changed in Settings, the collapsed sidebar,
 the caption switch on screen, on paper and across a reload, pictures pasted into a block, picked from
 a file and pasted on the page, resizing a drawing with its corner handle (drag, arrow keys,
 double-click), blocks side by side (on screen, in a collapsed group and on paper), the document width
@@ -308,6 +334,7 @@ src/capture/domToMarkdown.ts   ChatGPT's rendered DOM (whole message or a select
 src/capture/content.ts         the in-page overlay: selection button, hover button, part checkboxes and their bar,
                                the ✂ handle that hides them, toasts, image inlining, conversation listing
 src/render/markdown.ts         Markdown + math + SVG -> sanitized HTML (markdown-it, KaTeX, DOMPurify), and picture widths
+src/render/split.ts            one block's Markdown cut into smaller pieces at its headings, parts or list items
 src/render/document.ts         one whole document as HTML, the shape print and export share
 src/render/latex.ts            a document or one block as LaTeX for pdfLaTeX, from the same parse as the HTML
 src/transfer/exportHtml.ts     the standalone HTML file, its table of contents and the embedded workspace JSON
@@ -318,6 +345,7 @@ src/transfer/importFile.ts     reads a workspace back out of an exported file an
 src/editor/main.ts             editor entry point: single-tab lock, workspace loading, every value the page runs on
 src/editor/app.ts              the shell: document list, toolbar, and the redraw each store change needs
 src/editor/workspaceStore.ts   the only writer of the workspace: every change, its persistence, the clip inbox
+src/editor/history.ts          the steps undo and redo go through, how many are kept, and where a step changed things
 src/editor/docView.ts          the active document: blocks, rows, groups, hover tools, source-and-preview editing
 src/editor/pictureHandle.ts    the corner handle that resizes a picture of a block
 src/editor/pastedImages.ts     pictures pasted, dropped or picked into the editor, as Markdown data: pictures
@@ -327,8 +355,11 @@ src/editor/transferActions.ts  the export menu (HTML, Markdown, LaTeX, ZIP), the
 src/editor/popupMenu.ts        a toolbar button that opens a panel (Export, Settings); one open at a time
 src/editor/settingsPanel.ts    the Settings panel: the chat-tab tools and part checkboxes, captions, document width,
                                the image permission
+src/editor/shortcuts.ts        the keyboard shortcuts: read, stored, named, and run when their keys are pressed
+src/editor/shortcutSettings.ts the rows of the Settings panel that change them
+src/editor/sidebar.ts          the button that collapses the documents sidebar, and the stored state
 src/editor/storage.ts          the editor's only door to chrome.storage.local
-src/editor/toast.ts            transient messages, including the one-click Undo
+src/editor/toast.ts            transient messages, including the one-click Undo of the latest change
 src/editor/theme.ts            the System / Light / Night choice: read, validated, stored, put on <html>
 src/editor/themeBoot.ts        the page's first script: the stored theme on <html> before the body is parsed
 src/editor/download.ts         handing a built file to the browser's download flow
@@ -341,13 +372,15 @@ static/document.css            the look of a rendered document: screen and print
 test/domToMarkdown.test.ts     capture: every DOM shape, selections, escaping
 test/fixtures/chatgpt-*.html   synthetic ChatGPT markup (2025, 2026, 2026-10 and the 2026-12 block layout) for those tests
 test/render.test.ts            rendering: math delimiters, SVG handling, picture sizes, sanitizing, document HTML
+test/split.test.ts             splitting: where it cuts and never cuts, list numbers, shared link definitions
 test/latex.test.ts             LaTeX: escaping, characters, math, code, tables, pictures, rows, the whole document
 test/transfer.test.ts          export/import: HTML and ZIP round trips, the Markdown file, the LaTeX ZIP, file names,
                                merging, error messages
 test/content.test.ts           the content script's own logic: overlay lifecycle, image inlining, toasts,
                                and the messages it has to skip
 test/background.test.ts        the service worker: storing clips, opening and focusing one editor tab
-test/editor.test.ts            the store: documents, blocks, groups, rows, saving, the clip inbox
+test/editor.test.ts            the store: documents, blocks, groups, rows, splitting, saving, the clip inbox
+test/history.test.ts           undo and redo of every kind of change in random order, the history's limits, stored shortcuts
 test/editorPage.test.ts        the shipped editor.html driven end to end against fake chrome APIs
 test/roundtrip.test.ts         page -> Markdown -> HTML -> exported file -> workspace, in one chain
 test/manifest.test.ts          the shipped manifest against the pattern and page name the code uses

@@ -3,12 +3,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Clip, Workspace } from '../src/model';
 import { WORKSPACE_FORMAT, WORKSPACE_VERSION, blockRows, blockUnits, parseWorkspace } from '../src/model';
 import { CLIP_KEY_PREFIX, WORKSPACE_KEY } from '../src/protocol';
+import type { HistoryLimits } from '../src/editor/history';
 import type { EditorStorage } from '../src/editor/storage';
 import { messagePreview } from '../src/editor/tabsDrawer';
-import type { StoreEvent } from '../src/editor/workspaceStore';
+import type { StoreEvent, TextChange } from '../src/editor/workspaceStore';
 import { WorkspaceStore, loadWorkspace } from '../src/editor/workspaceStore';
 
 const TYPING_SAVE_DELAY_MS = 400;
+const HISTORY_LIMITS: HistoryLimits = { steps: 100, characters: 1_000_000, burstPauseMs: 1000 };
+const TYPED: TextChange = { label: 'typing', burst: 'typing' };
 
 /** chrome.storage.local stand-in: every value round-trips through JSON, as the real area does. */
 class MemoryStorage implements EditorStorage {
@@ -89,6 +92,7 @@ function storeWith(storage: MemoryStorage, workspace: Workspace): { store: Works
     makeId: ids(),
     now: clock(),
     typingSaveDelayMs: TYPING_SAVE_DELAY_MS,
+    historyLimits: HISTORY_LIMITS,
     onChange: (event) => log.events.push(event),
     onError: (message) => log.errors.push(message),
     onNotice: (message) => log.notices.push(message),
@@ -394,8 +398,8 @@ describe('workspace changes', () => {
     await store.flushSaves();
     const writesAfterInsert = storage.writes;
 
-    store.setBlockMarkdown({ docId: 'doc-1', blockId, markdown: 'h' });
-    store.setBlockMarkdown({ docId: 'doc-1', blockId, markdown: 'hi' });
+    store.setBlockMarkdown({ docId: 'doc-1', blockId, markdown: 'h', change: TYPED });
+    store.setBlockMarkdown({ docId: 'doc-1', blockId, markdown: 'hi', change: TYPED });
     expect(storage.writes).toBe(writesAfterInsert);
 
     await vi.advanceTimersByTimeAsync(TYPING_SAVE_DELAY_MS);
@@ -411,7 +415,7 @@ describe('workspace changes', () => {
     const { store } = storeWith(storage, workspaceWithOneDoc());
     const blockId = store.appendTextBlock({ docId: 'doc-1', markdown: '' });
 
-    store.setBlockMarkdown({ docId: 'doc-1', blockId, markdown: 'typed but not idle' });
+    store.setBlockMarkdown({ docId: 'doc-1', blockId, markdown: 'typed but not idle', change: TYPED });
     await store.flushSaves();
 
     expect(storedWorkspace(storage).docs[0]?.blocks[0]?.markdown).toBe('typed but not idle');
@@ -433,7 +437,7 @@ describe('workspace changes', () => {
     const blockId = store.appendTextBlock({ docId: 'doc-1', markdown: '' });
     await vi.waitFor(() => expect(storage.dispatched.length).toBe(1));
 
-    store.setBlockMarkdown({ docId: 'doc-1', blockId, markdown: 'typed text' });
+    store.setBlockMarkdown({ docId: 'doc-1', blockId, markdown: 'typed text', change: TYPED });
     store.flushNow();
 
     expect(storage.dispatched).toHaveLength(2);
@@ -457,17 +461,17 @@ describe('workspace changes', () => {
     expect(storage.dispatched.length).toBe(dispatched);
   });
 
-  it('puts a deleted block back where it was', async () => {
+  it('undoes a deleted block back where it was', async () => {
     const storage = new MemoryStorage();
     const { store } = storeWith(storage, workspaceWithOneDoc());
     const first = store.appendTextBlock({ docId: 'doc-1', markdown: 'one' });
     const second = store.appendTextBlock({ docId: 'doc-1', markdown: 'two' });
     store.appendTextBlock({ docId: 'doc-1', markdown: 'three' });
 
-    const removed = store.deleteBlock({ docId: 'doc-1', blockId: second });
+    store.deleteBlock({ docId: 'doc-1', blockId: second });
     expect(store.activeDoc().blocks.map((block) => block.markdown)).toEqual(['one', 'three']);
 
-    store.restoreBlock({ docId: 'doc-1', removed });
+    store.undo();
     await store.flushSaves();
 
     expect(store.activeDoc().blocks.map((block) => block.markdown)).toEqual(['one', 'two', 'three']);
@@ -554,7 +558,7 @@ describe('workspace changes', () => {
     store.setDocTitle({ docId: 'doc-1', title: 'Reserve prices' });
     const blockId = store.appendTextBlock({ docId: 'doc-1', markdown: '## heading' });
     store.createDoc({ title: 'Second' });
-    store.setBlockMarkdown({ docId: 'doc-1', blockId, markdown: '## heading\n\n$$x$$' });
+    store.setBlockMarkdown({ docId: 'doc-1', blockId, markdown: '## heading\n\n$$x$$', change: TYPED });
     await store.flushSaves();
 
     const stored = storedWorkspace(storage);
@@ -716,29 +720,16 @@ describe('groups', () => {
     expect(layout(store)).toEqual(['a', 'new', 'b', 'c', 'loose']);
   });
 
-  it('puts a deleted block back into the group it can join without splitting any', () => {
+  it('undoes a deleted block back into its group, also at the end of it', () => {
     const { store, idOf } = storeOf(['a', 'b', 'c', 'd', 'e']);
     store.groupWithNext({ docId: 'doc-1', blockId: idOf('a') });
     store.groupWithNext({ docId: 'doc-1', blockId: idOf('b') });
 
-    // Undo straight away: the block is back where it was, in its group, also at the group's end.
     for (const text of ['b', 'c']) {
-      const removed = store.deleteBlock({ docId: 'doc-1', blockId: idOf(text) });
-      store.restoreBlock({ docId: 'doc-1', removed });
+      store.deleteBlock({ docId: 'doc-1', blockId: idOf(text) });
+      store.undo();
       expect(layout(store)).toEqual([['a', 'b', 'c'], 'd', 'e']);
     }
-
-    // Its group was taken apart meanwhile: it comes back in no group.
-    const gone = store.deleteBlock({ docId: 'doc-1', blockId: idOf('b') });
-    store.ungroup({ docId: 'doc-1', groupId: groupIdOf(store, 'a') });
-    store.restoreBlock({ docId: 'doc-1', removed: gone });
-    expect(layout(store)).toEqual(['a', 'b', 'c', 'd', 'e']);
-
-    // A loose block put back between two blocks of a group joins that group.
-    store.groupWithNext({ docId: 'doc-1', blockId: idOf('a') });
-    const loose = store.deleteBlock({ docId: 'doc-1', blockId: idOf('e') });
-    store.restoreBlock({ docId: 'doc-1', removed: { ...loose, index: 1 } });
-    expect(layout(store)).toEqual([['a', 'e', 'b'], 'c', 'd']);
   });
 });
 
@@ -879,32 +870,95 @@ describe('blocks side by side', () => {
     store.setBeside({ docId: 'doc-1', blockId: idOf('b'), beside: true });
     store.setBeside({ docId: 'doc-1', blockId: idOf('c'), beside: true });
 
-    const first = store.deleteBlock({ docId: 'doc-1', blockId: idOf('a') });
+    store.deleteBlock({ docId: 'doc-1', blockId: idOf('a') });
     expect(layout(store)).toEqual(['z', 'b+c', 'd']);
-    store.restoreBlock({ docId: 'doc-1', removed: first });
+    store.undo();
     expect(layout(store)).toEqual(['z', 'a+b+c', 'd']);
 
-    const middle = store.deleteBlock({ docId: 'doc-1', blockId: idOf('b') });
+    store.deleteBlock({ docId: 'doc-1', blockId: idOf('b') });
     expect(layout(store)).toEqual(['z', 'a+c', 'd']);
-    store.restoreBlock({ docId: 'doc-1', removed: middle });
+    store.undo();
     expect(layout(store)).toEqual(['z', 'a+b+c', 'd']);
+  });
+});
 
-    // The block that took over the row moved away meanwhile: it stays where it is.
-    const again = store.deleteBlock({ docId: 'doc-1', blockId: idOf('a') });
-    store.moveBlock({ docId: 'doc-1', blockId: idOf('d'), direction: 'up' });
-    store.restoreBlock({ docId: 'doc-1', removed: again });
-    expect(layout(store)).toEqual(['z', 'a', 'd', 'b+c']);
+/** Blocks are named by their Markdown; a group is a list, a row is joined with `|`. */
+describe('splitting a block', () => {
+  function layout(store: WorkspaceStore): (string | string[])[] {
+    const blocks = store.activeDoc().blocks;
+    const rows = blockRows(blocks);
+    return blockUnits(blocks).flatMap((unit): (string | string[])[] => {
+      const drawn = rows
+        .filter((row) => row.start >= unit.start && row.end <= unit.end)
+        .map((row) => blocks.slice(row.start, row.end + 1).map((block) => block.markdown).join('|'));
+      return unit.groupId === null ? drawn : [drawn];
+    });
+  }
+
+  function storeOf(texts: string[]): { store: WorkspaceStore; storage: MemoryStorage; log: Recorder; idOf: (text: string) => string } {
+    const storage = new MemoryStorage();
+    const { store, log } = storeWith(storage, workspaceWithOneDoc());
+    for (const text of texts) store.appendTextBlock({ docId: 'doc-1', markdown: text });
+    const idOf = (text: string): string => {
+      const block = store.activeDoc().blocks.find((candidate) => candidate.markdown === text);
+      if (block === undefined) throw new Error(`no block "${text}"`);
+      return block.id;
+    };
+    return { store, storage, log, idOf };
+  }
+
+  it('puts the pieces in its place as a group, saves them, and Undo puts the block back', async () => {
+    const { store, storage, log, idOf } = storeOf(['a', 'long', 'z']);
+    const before = JSON.parse(JSON.stringify(store.activeDoc().blocks)) as unknown;
+
+    store.splitBlock({ docId: 'doc-1', blockId: idOf('long'), pieces: ['p', 'q', 'r'] });
+    expect(layout(store)).toEqual(['a', ['p', 'q', 'r'], 'z']);
+    expect(log.events.at(-1)).toEqual({ kind: 'blocks', docId: 'doc-1', flashBlockIds: ['p', 'q', 'r'].map(idOf) });
+    await store.flushSaves();
+    expect(storedWorkspace(storage).docs[0]?.blocks.map((block) => block.markdown)).toEqual(['a', 'p', 'q', 'r', 'z']);
+
+    store.undo();
+    expect(store.activeDoc().blocks).toEqual(before);
+    await store.flushSaves();
+    expect(storedWorkspace(storage).docs[0]?.blocks).toEqual(before);
   });
 
-  it('puts a deleted block back on a line of its own when the block before it is now in another group', () => {
-    const { store, idOf } = storeOf(['a', 'b', 'c']);
-    store.setBeside({ docId: 'doc-1', blockId: idOf('c'), beside: true });
-    const removed = store.deleteBlock({ docId: 'doc-1', blockId: idOf('c') });
-    store.groupWithNext({ docId: 'doc-1', blockId: idOf('a') });
+  it('gives every piece the origin of the clip, whose id stays in the document so it is not delivered again', async () => {
+    const storage = new MemoryStorage();
+    const { store } = storeWith(storage, workspaceWithOneDoc());
+    const delivered = clip({ id: 'clip-a', markdown: 'long', capturedAt: '2026-03-01T10:00:00.000Z', sequence: 0 });
+    storage.deliverClips([delivered]);
+    // Its key survives the round, as when the editor tab goes away before removing it.
+    storage.failRemoveWith = 'no';
+    await store.consumeClips();
+    store.splitBlock({ docId: 'doc-1', blockId: 'clip-a', pieces: ['p', 'q'] });
+    expect(store.activeDoc().blocks.map((block) => block.origin)).toEqual([delivered.origin, delivered.origin]);
 
-    store.restoreBlock({ docId: 'doc-1', removed });
+    await store.consumeClips();
+    expect(layout(store)).toEqual([['p', 'q']]);
+  });
+
+  it('keeps the pieces of a grouped block in its group, where a piece can be split again', () => {
+    const { store, idOf } = storeOf(['a', 'b', 'c']);
+    store.groupWithNext({ docId: 'doc-1', blockId: idOf('a') });
+    store.splitBlock({ docId: 'doc-1', blockId: idOf('b'), pieces: ['p', 'q'] });
+    store.splitBlock({ docId: 'doc-1', blockId: idOf('q'), pieces: ['r', 's'] });
+    expect(layout(store)).toEqual([['a', 'p', 'r', 's'], 'c']);
+
+    store.undo();
+    expect(layout(store)).toEqual([['a', 'p', 'q'], 'c']);
+    store.undo();
     expect(layout(store)).toEqual([['a', 'b'], 'c']);
-    expect(besides(store)).toEqual([false, false, false]);
+  });
+
+  it('refuses a block in a row, and a split into one piece', () => {
+    const { store, idOf } = storeOf(['a', 'b', 'c']);
+    store.setBeside({ docId: 'doc-1', blockId: idOf('b'), beside: true });
+    for (const text of ['a', 'b']) {
+      expect(() => store.splitBlock({ docId: 'doc-1', blockId: idOf(text), pieces: ['p', 'q'] })).toThrow('shares its line');
+    }
+    expect(() => store.splitBlock({ docId: 'doc-1', blockId: idOf('c'), pieces: ['c'] })).toThrow('nothing to split');
+    expect(layout(store)).toEqual(['a|b', 'c']);
   });
 });
 

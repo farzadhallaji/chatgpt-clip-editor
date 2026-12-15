@@ -211,6 +211,31 @@ export function parseMarkdown(markdown: string): ParsedMarkdown {
   return { tokens, pictureWidths: new Map(collectPictures(tokens).map((picture) => [picture.token, pictureWidth(picture)])) };
 }
 
+/** Where a link definition (`[label]: target "title"`) points. */
+export type LinkTarget = { href: string; title: string };
+
+/**
+ * The parts of one block as `renderMarkdown` finds them, the text inside each left unparsed (a long
+ * picture address takes most of the time of a whole parse), and the block's link definitions, which
+ * are no parts, by `linkLabelKey` of their label. `text` has its line endings as `\n`.
+ */
+export function parseParts(text: string): { tokens: Token[]; linkTargets: ReadonlyMap<string, LinkTarget> } {
+  // markdown-it fills in `references` when the text defines any.
+  const env: { references?: Record<string, LinkTarget> } = {};
+  const tokens: Token[] = [];
+  md.block.parse(text, md, env, tokens);
+  return {
+    // A whole parse takes these out as well, between its block and its inline step.
+    tokens: tokens.filter((token) => token.type !== 'reference_definition'),
+    linkTargets: new Map(env.references === undefined ? [] : Object.entries(env.references)),
+  };
+}
+
+/** The form in which labels that name the same link definition are equal. */
+export function linkLabelKey(label: string): string {
+  return md.utils.normalizeReference(label);
+}
+
 /**
  * What an image is drawn from in the light theme and on paper, given its `src`: a ChatGPT diagram
  * without the colour ChatGPT baked into it, any other picture as it is.

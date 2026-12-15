@@ -2,14 +2,20 @@
  * The workspace the editor is editing: loading it, every change to it, persisting it, and the inbox
  * that moves clips from the chat tabs into the active document.
  *
- * This is the only module that mutates the workspace and the only writer of WORKSPACE_KEY. Every
+ * This is the only module that changes the workspace and the only writer of WORKSPACE_KEY. Every
  * change stamps `doc.updatedAt`, reports what changed through `onChange` so the view can re-render
  * just that part, and is persisted: structural changes immediately, typing after `typingSaveDelayMs`.
+ *
+ * A change never touches the documents it starts from: it is made to a copy (`draftOf`), which then
+ * takes the document's place (`commitDoc`). The old one is what the history keeps, so every change —
+ * in any document, a whole import or a deleted document too — can be undone and redone. Switching
+ * documents changes nothing and is no step; undoing a step shows the document it was done in.
  *
  * Every change also keeps each group one unbroken run of blocks and each row inside one group (see
  * `blockUnits` and `blockRows`): a block in a row moves only along it, a block in a group moves only
  * inside it, past whole rows, and a block in neither moves past whole groups and rows; a block
- * inserted or put back between two blocks of one group joins that group.
+ * inserted or put back between two blocks of one group joins that group; and the pieces a block is
+ * split into are one group, or stay in the group the block was in.
  */
 
 import { describeError } from '../errorText';
@@ -26,11 +32,18 @@ import {
   runIndexAt,
 } from '../model';
 import { CLIP_KEY_PREFIX, WORKSPACE_KEY } from '../protocol';
+import type { HistoryLimits } from './history';
+import { History, sameContent } from './history';
 import type { EditorStorage } from './storage';
 
 /** What a change touched, so the view re-renders no more than that. */
 export type StoreEvent =
   | { kind: 'workspace' }
+  /**
+   * A step was undone or redone. `before` is the active document as it was until then, or null when
+   * the step brought it back; `switched` is whether another document was active.
+   */
+  | { kind: 'restored'; before: Doc | null; switched: boolean }
   | { kind: 'docTitle'; docId: string }
   | { kind: 'blocks'; docId: string; flashBlockIds: string[] }
   | { kind: 'blockMarkdown'; docId: string; blockId: string };
@@ -54,16 +67,18 @@ type WorkspaceStoreConfig = {
   makeId: () => string;
   now: () => string;
   typingSaveDelayMs: number;
+  historyLimits: HistoryLimits;
   onChange: (event: StoreEvent) => void;
   onError: (message: string) => void;
   onNotice: (message: string) => void;
 };
 
 /**
- * A deleted block and where it was, so the Undo action can put it back. `followerId` names the block
- * after it that had to start the rest of its row, when the deleted block was the row's first.
+ * What the history calls a change, and the burst it is part of (see `History.record`), or null for a
+ * change that is a step of its own. The store names every change but those of a block's text, which
+ * only the view can tell apart.
  */
-export type RemovedBlock = { block: Block; index: number; followerId: string | null };
+export type TextChange = { label: string; burst: string | null };
 
 export type ChatgptBlockInput = { markdown: string; origin: ChatgptOrigin };
 
@@ -116,10 +131,12 @@ export class WorkspaceStore {
   private typingTimer: ReturnType<typeof setTimeout> | null = null;
   /** True between a change and the start of the write that carries it to storage. */
   private unsaved = false;
+  private readonly history: History;
 
   constructor(config: WorkspaceStoreConfig) {
     this.config = config;
     this.workspace = config.workspace;
+    this.history = new History(config.historyLimits);
   }
 
   getWorkspace(): Workspace {
@@ -136,6 +153,23 @@ export class WorkspaceStore {
     return doc;
   }
 
+  /** Takes back the latest step, if there is one. */
+  undo(): void {
+    const step = this.history.undo();
+    if (step !== null) this.restore({ docId: step.docId, target: step.before });
+  }
+
+  /** Does the step undone last again, if nothing was changed since. */
+  redo(): void {
+    const step = this.history.redo();
+    if (step !== null) this.restore({ docId: step.docId, target: step.after });
+  }
+
+  /** What `undo` and `redo` would do, as it reads after those words; null where there is nothing. */
+  nextSteps(): { undo: string | null; redo: string | null } {
+    return this.history.next();
+  }
+
   createDoc(input: { title: string }): string {
     const at = this.config.now();
     const doc: Doc = {
@@ -145,8 +179,11 @@ export class WorkspaceStore {
       createdAt: at,
       updatedAt: at,
     };
-    this.workspace.docs.push(doc);
-    this.workspace.activeDocId = doc.id;
+    this.commit({
+      workspace: { ...this.workspace, docs: [...this.workspace.docs, doc], activeDocId: doc.id },
+      docId: doc.id,
+      change: { label: 'adding a document', burst: null },
+    });
     this.saveNow();
     this.config.onChange({ kind: 'workspace' });
     return doc.id;
@@ -155,7 +192,7 @@ export class WorkspaceStore {
   selectDoc(input: { docId: string }): void {
     const doc = this.docById(input.docId);
     if (this.workspace.activeDocId === doc.id) return;
-    this.workspace.activeDocId = doc.id;
+    this.workspace = { ...this.workspace, activeDocId: doc.id };
     this.saveNow();
     this.config.onChange({ kind: 'workspace' });
   }
@@ -166,30 +203,36 @@ export class WorkspaceStore {
     }
     const index = this.workspace.docs.findIndex((candidate) => candidate.id === input.docId);
     if (index === -1) throw new Error(`no document has id "${input.docId}"`);
-    this.workspace.docs.splice(index, 1);
-    if (this.workspace.activeDocId === input.docId) {
-      const next = this.workspace.docs[Math.min(index, this.workspace.docs.length - 1)];
+    const docs = this.workspace.docs.filter((doc) => doc.id !== input.docId);
+    let activeDocId = this.workspace.activeDocId;
+    if (activeDocId === input.docId) {
+      const next = docs[Math.min(index, docs.length - 1)];
       if (next === undefined) throw new Error('the workspace lost its documents while deleting one');
-      this.workspace.activeDocId = next.id;
+      activeDocId = next.id;
     }
+    this.commit({
+      workspace: { ...this.workspace, docs, activeDocId },
+      docId: input.docId,
+      change: { label: 'deleting a document', burst: null },
+    });
     this.saveNow();
     this.config.onChange({ kind: 'workspace' });
   }
 
   setDocTitle(input: { docId: string; title: string }): void {
-    const doc = this.docById(input.docId);
+    const doc = this.draftOf(input.docId);
     if (doc.title === input.title) return;
     doc.title = input.title;
-    doc.updatedAt = this.config.now();
+    this.commitDoc({ doc, change: { label: 'renaming the document', burst: `title of ${doc.id}` } });
     this.saveSoon();
     this.config.onChange({ kind: 'docTitle', docId: doc.id });
   }
 
   appendTextBlock(input: { docId: string; markdown: string }): string {
-    const doc = this.docById(input.docId);
+    const doc = this.draftOf(input.docId);
     const block = this.manualBlock({ markdown: input.markdown, groupId: null });
     doc.blocks.push(block);
-    doc.updatedAt = this.config.now();
+    this.commitDoc({ doc, change: { label: 'adding a block', burst: null } });
     this.saveNow();
     this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds: [] });
     return block.id;
@@ -200,20 +243,20 @@ export class WorkspaceStore {
    * block's group, if it has one.
    */
   insertTextBlockAfter(input: { docId: string; afterBlockId: string; markdown: string }): string {
-    const doc = this.docById(input.docId);
+    const doc = this.draftOf(input.docId);
     const index = this.blockIndex(doc, input.afterBlockId);
     const after = doc.blocks[index];
     if (after === undefined) throw new Error(`block "${input.afterBlockId}" vanished while inserting`);
     const block = this.manualBlock({ markdown: input.markdown, groupId: after.groupId });
     doc.blocks.splice(runAt(blockRows(doc.blocks), index).end + 1, 0, block);
-    doc.updatedAt = this.config.now();
+    this.commitDoc({ doc, change: { label: 'adding a block', burst: null } });
     this.saveNow();
     this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds: [] });
     return block.id;
   }
 
   appendChatgptBlocks(input: { docId: string; items: ChatgptBlockInput[] }): string[] {
-    const doc = this.docById(input.docId);
+    const doc = this.draftOf(input.docId);
     const blocks: Block[] = input.items.map((item) => ({
       id: this.config.makeId(),
       markdown: item.markdown,
@@ -223,20 +266,21 @@ export class WorkspaceStore {
     }));
     if (blocks.length === 0) return [];
     doc.blocks.push(...blocks);
-    doc.updatedAt = this.config.now();
+    this.commitDoc({ doc, change: { label: addingBlocks(blocks.length), burst: null } });
     this.saveNow();
     const flashBlockIds = blocks.map((block) => block.id);
     this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds });
     return flashBlockIds;
   }
 
-  setBlockMarkdown(input: { docId: string; blockId: string; markdown: string }): void {
-    const doc = this.docById(input.docId);
+  setBlockMarkdown(input: { docId: string; blockId: string; markdown: string; change: TextChange }): void {
+    const doc = this.draftOf(input.docId);
     const block = doc.blocks.find((candidate) => candidate.id === input.blockId);
     if (block === undefined) throw new Error(`document "${doc.id}" has no block "${input.blockId}"`);
     if (block.markdown === input.markdown) return;
     block.markdown = input.markdown;
-    doc.updatedAt = this.config.now();
+    const { label, burst } = input.change;
+    this.commitDoc({ doc, change: { label, burst: burst === null ? null : `${burst} in ${block.id}` } });
     this.saveSoon();
     this.config.onChange({ kind: 'blockMarkdown', docId: doc.id, blockId: block.id });
   }
@@ -247,7 +291,7 @@ export class WorkspaceStore {
    * or an entire group — so nothing ever lands inside a row or a group.
    */
   moveBlock(input: { docId: string; blockId: string; direction: 'up' | 'down' | 'left' | 'right' }): void {
-    const doc = this.docById(input.docId);
+    const doc = this.draftOf(input.docId);
     const index = this.blockIndex(doc, input.blockId);
     const block = doc.blocks[index];
     if (block === undefined) throw new Error(`block "${input.blockId}" vanished while moving`);
@@ -276,19 +320,19 @@ export class WorkspaceStore {
       }
       moveRun({ doc, runs: rows, runIndex, direction: input.direction });
     }
-    doc.updatedAt = this.config.now();
+    this.commitDoc({ doc, change: { label: 'moving a block', burst: null } });
     this.saveNow();
     this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds: [] });
   }
 
   /** Moves a whole group past the unit next to it: a row in no group, or another whole group. */
   moveGroup(input: { docId: string; groupId: string; direction: 'up' | 'down' }): void {
-    const doc = this.docById(input.docId);
+    const doc = this.draftOf(input.docId);
     const units = blockUnits(doc.blocks);
     const unitIndex = units.findIndex((unit) => unit.groupId === input.groupId);
     if (unitIndex === -1) throw new Error(`document "${doc.id}" has no group "${input.groupId}"`);
     moveRun({ doc, runs: units, runIndex: unitIndex, direction: input.direction });
-    doc.updatedAt = this.config.now();
+    this.commitDoc({ doc, change: { label: 'moving a group', burst: null } });
     this.saveNow();
     this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds: [] });
   }
@@ -299,7 +343,7 @@ export class WorkspaceStore {
    * keeps the id of the block's own group, else that of the group below, else a new one.
    */
   groupWithNext(input: { docId: string; blockId: string }): void {
-    const doc = this.docById(input.docId);
+    const doc = this.draftOf(input.docId);
     const index = this.blockIndex(doc, input.blockId);
     const units = blockUnits(doc.blocks);
     const upperIndex = runIndexAt(units, index);
@@ -322,18 +366,18 @@ export class WorkspaceStore {
       const member = doc.blocks[at];
       if (member !== undefined) member.groupId = groupId;
     }
-    doc.updatedAt = this.config.now();
+    this.commitDoc({ doc, change: { label: 'grouping', burst: null } });
     this.saveNow();
     this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds: [] });
   }
 
   /** Takes every block of the group out of it; the blocks stay where they are. */
   ungroup(input: { docId: string; groupId: string }): void {
-    const doc = this.docById(input.docId);
+    const doc = this.draftOf(input.docId);
     const members = doc.blocks.filter((block) => block.groupId === input.groupId);
     if (members.length === 0) throw new Error(`document "${doc.id}" has no group "${input.groupId}"`);
     for (const member of members) member.groupId = null;
-    doc.updatedAt = this.config.now();
+    this.commitDoc({ doc, change: { label: 'ungrouping', burst: null } });
     this.saveNow();
     this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds: [] });
   }
@@ -342,53 +386,45 @@ export class WorkspaceStore {
    * Removes the block. When it was the first of a row, the block after it starts what is left of the
    * row, rather than joining the block before the deleted one.
    */
-  deleteBlock(input: { docId: string; blockId: string }): RemovedBlock {
-    const doc = this.docById(input.docId);
+  deleteBlock(input: { docId: string; blockId: string }): void {
+    const doc = this.draftOf(input.docId);
     const index = this.blockIndex(doc, input.blockId);
     const removed = doc.blocks.splice(index, 1)[0];
     if (removed === undefined) throw new Error(`block "${input.blockId}" vanished while deleting`);
     const follower = doc.blocks[index];
-    let followerId: string | null = null;
-    if (!removed.beside && follower !== undefined && follower.beside) {
-      follower.beside = false;
-      followerId = follower.id;
-    }
-    doc.updatedAt = this.config.now();
+    if (!removed.beside && follower !== undefined) follower.beside = false;
+    this.commitDoc({ doc, change: { label: 'deleting a block', burst: null } });
     this.saveNow();
     this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds: [] });
-    return { block: removed, index, followerId };
   }
 
   /**
-   * Puts a deleted block back. Blocks added meanwhile can make the old index too large; it is clamped.
+   * Replaces the block with one block per piece of its Markdown (see src/render/split.ts), each with the
+   * block's origin. The pieces join the block's group, or make a new one. Only a block on a line of its
+   * own can be split: a row has no place for a block below another.
    *
-   * Its group is whatever keeps every group unbroken where it lands: between two blocks of one group
-   * it joins that group; next to a block of its old group it rejoins it; anywhere else — its group
-   * was ungrouped or moved away meanwhile — it comes back in no group. It sits beside the block before
-   * it again only if that block is in the same group, and the block that had to start the rest of its
-   * row joins it again if it is still right after it.
+   * The first piece keeps the block's id, by which the clip inbox knows a clip it already delivered.
    */
-  restoreBlock(input: { docId: string; removed: RemovedBlock }): void {
-    const doc = this.docById(input.docId);
-    const index = Math.min(input.removed.index, doc.blocks.length);
-    const before = doc.blocks[index - 1];
-    const after = doc.blocks[index];
-    const oldGroupId = input.removed.block.groupId;
-    let groupId: string | null = null;
-    if (before !== undefined && after !== undefined && before.groupId !== null && before.groupId === after.groupId) {
-      groupId = before.groupId;
-    } else if (
-      oldGroupId !== null &&
-      ((before !== undefined && before.groupId === oldGroupId) || (after !== undefined && after.groupId === oldGroupId))
-    ) {
-      groupId = oldGroupId;
-    }
-    const beside = input.removed.block.beside && before !== undefined && before.groupId === groupId;
-    doc.blocks.splice(index, 0, { ...input.removed.block, groupId, beside });
-    if (after !== undefined && after.id === input.removed.followerId && after.groupId === groupId) after.beside = true;
-    doc.updatedAt = this.config.now();
+  splitBlock(input: { docId: string; blockId: string; pieces: string[] }): void {
+    const doc = this.draftOf(input.docId);
+    const index = this.blockIndex(doc, input.blockId);
+    const block = doc.blocks[index];
+    if (block === undefined) throw new Error(`block "${input.blockId}" vanished while splitting`);
+    if (input.pieces.length < 2) throw new Error('this block has only one part, so there is nothing to split');
+    const row = runAt(blockRows(doc.blocks), index);
+    if (row.start !== row.end) throw new Error('a block that shares its line with another cannot be split');
+    const newGroupId = block.groupId === null ? this.config.makeId() : null;
+    const blocks: Block[] = input.pieces.map((markdown, at) => ({
+      id: at === 0 ? block.id : this.config.makeId(),
+      markdown,
+      origin: block.origin,
+      groupId: newGroupId === null ? block.groupId : newGroupId,
+      beside: false,
+    }));
+    doc.blocks.splice(index, 1, ...blocks);
+    this.commitDoc({ doc, change: { label: 'splitting a block', burst: null } });
     this.saveNow();
-    this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds: [input.removed.block.id] });
+    this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds: blocks.map((piece) => piece.id) });
   }
 
   /**
@@ -396,10 +432,11 @@ export class WorkspaceStore {
    * a row of its own; the blocks after it in its row stay beside it.
    */
   setBeside(input: { docId: string; blockId: string; beside: boolean }): void {
-    const doc = this.docById(input.docId);
+    const doc = this.draftOf(input.docId);
     const index = this.blockIndex(doc, input.blockId);
     const block = doc.blocks[index];
     if (block === undefined) throw new Error(`block "${input.blockId}" vanished while placing it`);
+    if (block.beside === input.beside) return;
     if (input.beside) {
       const before = doc.blocks[index - 1];
       if (before === undefined) throw new Error('the first block has no block before it to sit beside');
@@ -408,14 +445,14 @@ export class WorkspaceStore {
       }
     }
     block.beside = input.beside;
-    doc.updatedAt = this.config.now();
+    this.commitDoc({ doc, change: { label: input.beside ? 'putting a block beside another' : 'putting a block below another', burst: null } });
     this.saveNow();
     this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds: [] });
   }
 
   /** Used by import: the merged workspace replaces the current one wholesale. */
   replaceWorkspace(workspace: Workspace): void {
-    this.workspace = workspace;
+    this.commit({ workspace, docId: workspace.activeDocId, change: { label: 'importing', burst: null } });
     this.saveNow();
     this.config.onChange({ kind: 'workspace' });
   }
@@ -442,7 +479,6 @@ export class WorkspaceStore {
    */
   flushNow(): void {
     if (!this.unsaved) return;
-    this.cancelTypingTimer();
     void this.write();
   }
 
@@ -483,29 +519,29 @@ export class WorkspaceStore {
       return;
     }
 
-    let doc = this.activeDoc();
-    doc.blocks.push(...added);
-    doc.updatedAt = this.config.now();
+    const docId = this.addToActiveDoc(added);
     // The clips stay in storage until the document that holds them has really been written: a write
     // that failed leaves them there, so a reload delivers them again.
     if (!(await this.save())) return;
-    if (!this.workspace.docs.includes(doc)) {
+    if (!this.workspace.docs.some((doc) => doc.id === docId)) {
       // The user deleted that document while the write was in flight, and the new blocks went with
       // it. They belong to whichever document is active now.
-      doc = this.activeDoc();
-      doc.blocks.push(...added);
-      doc.updatedAt = this.config.now();
+      this.addToActiveDoc(added);
       if (!(await this.save())) return;
     }
     await this.removeClipKeys(keys);
-    this.config.onChange({
-      kind: 'blocks',
-      docId: doc.id,
-      flashBlockIds: added.map((block) => block.id),
-    });
     this.config.onNotice(
       added.length === 1 ? 'Added 1 clip from ChatGPT' : `Added ${added.length} clips from ChatGPT`,
     );
+  }
+
+  /** Appends delivered clips to the active document, shows them, and returns that document's id. */
+  private addToActiveDoc(added: Block[]): string {
+    const doc = this.draftOf(this.workspace.activeDocId);
+    doc.blocks.push(...added);
+    this.commitDoc({ doc, change: { label: addingBlocks(added.length), burst: null } });
+    this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds: added.map((block) => block.id) });
+    return doc.id;
   }
 
   private async removeClipKeys(keys: string[]): Promise<void> {
@@ -533,6 +569,54 @@ export class WorkspaceStore {
       groupId: input.groupId,
       beside: false,
     };
+  }
+
+  /** A copy of the document for a change to be made to; `commitDoc` puts it in the document's place. */
+  private draftOf(docId: string): Doc {
+    const doc = this.docById(docId);
+    return { ...doc, blocks: doc.blocks.map((block) => ({ ...block })) };
+  }
+
+  /** Puts a changed draft in its document's place, stamped, as a step of the history. */
+  private commitDoc(input: { doc: Doc; change: TextChange }): void {
+    const changed: Doc = { ...input.doc, updatedAt: this.config.now() };
+    const docs = this.workspace.docs.map((doc) => (doc.id === changed.id ? changed : doc));
+    this.commit({ workspace: { ...this.workspace, docs }, docId: changed.id, change: input.change });
+  }
+
+  private commit(input: { workspace: Workspace; docId: string; change: TextChange }): void {
+    this.history.record({
+      step: { label: input.change.label, docId: input.docId, before: this.workspace, after: input.workspace },
+      burst: input.change.burst,
+      atMs: Date.parse(this.config.now()),
+    });
+    this.workspace = input.workspace;
+  }
+
+  /**
+   * Puts back the documents of one side of a step. A document that reads as it does now stays as it
+   * is, stamp and all. The document the step was done in is shown if that changed it or brought it
+   * back; otherwise the active one stays, or, when it is gone, the one that was active then.
+   *
+   * Saved like typing, after a pause: a held-down shortcut goes through many steps at once.
+   */
+  private restore(input: { docId: string; target: Workspace }): void {
+    const from = this.workspace;
+    const docs = input.target.docs.map((doc) => {
+      const now = from.docs.find((candidate) => candidate.id === doc.id);
+      return now !== undefined && sameContent(now, doc) ? now : { ...doc, updatedAt: this.config.now() };
+    });
+    let activeDocId = input.target.activeDocId;
+    if (docs.some((doc) => doc.id === input.docId && !from.docs.includes(doc))) activeDocId = input.docId;
+    else if (docs.some((doc) => doc.id === from.activeDocId)) activeDocId = from.activeDocId;
+    this.workspace = { ...input.target, docs, activeDocId };
+    this.saveSoon();
+    const before = from.docs.find((doc) => doc.id === activeDocId);
+    this.config.onChange({
+      kind: 'restored',
+      before: before === undefined ? null : before,
+      switched: from.activeDocId !== activeDocId,
+    });
   }
 
   private blockIndex(doc: Doc, blockId: string): number {
@@ -566,8 +650,12 @@ export class WorkspaceStore {
     return done;
   }
 
-  /** The write itself. Reports its own failure and never rejects, so the queue keeps running. */
+  /**
+   * The write itself, of everything as it is now, so a save still waiting on the typing delay has
+   * nothing left to do. Reports its own failure and never rejects, so the queue keeps running.
+   */
   private async write(): Promise<boolean> {
+    this.cancelTypingTimer();
     this.unsaved = false;
     try {
       await this.config.storage.write({ [WORKSPACE_KEY]: this.workspace });
@@ -583,6 +671,10 @@ export class WorkspaceStore {
     clearTimeout(this.typingTimer);
     this.typingTimer = null;
   }
+}
+
+function addingBlocks(count: number): string {
+  return count === 1 ? 'adding a response' : `adding ${String(count)} responses`;
 }
 
 function runAt(runs: readonly BlockRun[], blockIndex: number): BlockRun {

@@ -14,6 +14,12 @@
  * A picture of a rendered block is resized with the corner handle of ./pictureHandle.ts, which
  * writes its width into the block's Markdown (see `withPictureWidth`).
  *
+ * The split tool cuts a block into smaller ones (see src/render/split.ts), which are drawn as a group.
+ *
+ * An undone or redone step is drawn with the blocks it changed flashing, the first of them scrolled
+ * into view. The source of the block being edited follows it too, with the caret where the text
+ * changed, so undo takes back typing in the open editor like everything else.
+ *
  * The copy tool puts a block on the clipboard as its Markdown, or as LaTeX to paste into a document of
  * one's own (see src/render/latex.ts).
  *
@@ -27,12 +33,14 @@ import type { Block, Doc } from '../model';
 import { blockRows, blockUnits, groupRows, runIndexAt } from '../model';
 import { blockLatexDraft, unsupportedCharactersNote } from '../render/latex';
 import { SHOWABLE_IMAGE_TYPES, renderMarkdown, withPictureWidth } from '../render/markdown';
+import { splitMarkdown } from '../render/split';
+import { changedBlockIds, endOfChange, sameLayout } from './history';
 import { finishLatex } from './latexOutput';
 import { imageFilesIn, imagesAsMarkdown, withParagraphAt } from './pastedImages';
 import type { PictureResize } from './pictureHandle';
 import { PictureHandle } from './pictureHandle';
 import type { ToastHost } from './toast';
-import type { WorkspaceStore } from './workspaceStore';
+import type { TextChange, WorkspaceStore } from './workspaceStore';
 
 export type DocViewElements = {
   /** The scrolling area that holds the document. */
@@ -43,12 +51,24 @@ type DocViewConfig = {
   elements: DocViewElements;
   store: WorkspaceStore;
   toasts: ToastHost;
+  /** The keys that finish editing a block, as text, or null when it has none but Escape. */
+  finishEditingKeys: () => string | null;
   /** Heading shown while the active document has no title of its own. */
   untitledHeading: string;
   /** The most bytes one pasted, dropped or picked picture may have. */
   imageMaxBytes: number;
 };
 
+/** The source editor of the block being edited. `take` puts what its source now holds in the document. */
+type OpenEditor = {
+  blockId: string;
+  area: HTMLTextAreaElement;
+  preview: HTMLElement;
+  doneTool: HTMLButtonElement;
+  take: (change: TextChange) => void;
+};
+
+const PICTURE_ADDED: TextChange = { label: 'adding a picture', burst: null };
 const EMPTY_BLOCK_TEXT = 'Empty block — press Edit to write something.';
 const COLLAPSED_CLASS = 'ed-collapsed';
 const COLLAPSE_TOOL = { label: '▾', title: 'Collapse this block' };
@@ -71,6 +91,9 @@ type BlockPlace = {
   canGroupWithNext: boolean;
 };
 const COPY_TOOL_TITLE = 'Copy this block';
+const SPLIT_TOOL_TITLE = 'Split this block into smaller blocks, kept as a group';
+const SPLIT_TOOL_TITLE_IN_ROW = 'A block beside another cannot be split: put it on a line of its own first';
+const SPLIT_TOOL_TITLE_ONE_PART = 'This block has only one part, so there is nothing to split';
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 
 const EMPTY_DOC_TEXT =
@@ -91,10 +114,12 @@ export class DocView {
   /** The groups shown collapsed, by id: only the first lines of their first block stay in view. */
   private readonly collapsedGroupIds = new Set<string>();
   private groupElements = new Map<string, HTMLElement>();
-  private openEditor: { blockId: string; area: HTMLTextAreaElement; preview: HTMLElement } | null = null;
+  private openEditor: OpenEditor | null = null;
   private readonly pictureHandle: PictureHandle;
   /** The copy menu that is open, with the tool that opened it. */
   private openCopyMenu: { menu: HTMLElement; button: HTMLButtonElement } | null = null;
+  /** Takes away the toast that offers to undo the latest change, when one was shown. */
+  private withdrawUndo: (() => void) | null = null;
 
   constructor(config: DocViewConfig) {
     this.config = config;
@@ -150,6 +175,8 @@ export class DocView {
       this.editingBlockId = null;
       this.openEditor = null;
     }
+    // The open editor's element is taken out of the page and put back, which loses the focus.
+    const typing = this.openEditor !== null && document.activeElement === this.openEditor.area;
     this.pictureHandle.hide();
     this.closeCopyMenu();
     const elements = new Map<string, HTMLElement>();
@@ -186,6 +213,62 @@ export class DocView {
     this.article.replaceChildren(this.heading, ...children.flat());
     if (doc.blocks.length === 0) this.article.append(this.emptyHint);
     this.flash(flashBlockIds);
+    // After the flash, which expands a collapsed group: a source out of sight cannot take the focus.
+    if (typing && this.openEditor !== null) this.openEditor.area.focus({ preventScroll: true });
+  }
+
+  /**
+   * Draws the active document after a step was undone or redone. `before` is that document as it was
+   * until then, or null when the step brought it back; `switched` is whether another one was shown.
+   */
+  renderRestored(change: { before: Doc | null; switched: boolean }): void {
+    const { before, switched } = change;
+    const doc = this.config.store.activeDoc();
+    this.renderTitle();
+    const changed = before === null ? [] : changedBlockIds({ before, after: doc });
+    const only = changed.length === 1 ? changed[0] : undefined;
+    if (before === null || switched || !sameLayout(before, doc)) {
+      this.renderBlocks(changed);
+    } else if (only !== undefined && only !== this.editingBlockId) {
+      // One block reads differently, as when typing is undone: the others stay as they are drawn.
+      this.pictureHandle.hide();
+      this.closeCopyMenu();
+      this.rebuildBlock(only);
+      this.flash(changed);
+    } else if (changed.length > 1) {
+      this.renderBlocks(changed);
+    }
+    if (before !== null) this.followInOpenEditor({ before, after: doc });
+  }
+
+  /** The block being edited may read differently after an undo or a redo: its source shows what it holds now. */
+  private followInOpenEditor(versions: { before: Doc; after: Doc }): void {
+    const open = this.openEditor;
+    if (open === null) return;
+    const [before, after] = [versions.before, versions.after].map((doc) => doc.blocks.find((block) => block.id === open.blockId));
+    if (before === undefined || after === undefined || before.markdown === after.markdown) return;
+    open.area.value = after.markdown;
+    growTextarea(open.area);
+    paint(open.preview, after.markdown);
+    const caret = endOfChange({ before: before.markdown, after: after.markdown });
+    open.area.setSelectionRange(caret, caret);
+    // The source is as tall as its text, so the change can be out of sight: getting the focus anew
+    // scrolls to the caret. Focus that is elsewhere, as on the Undo button, stays there.
+    if (document.activeElement !== open.area) return;
+    open.area.blur();
+    open.area.focus();
+  }
+
+  /** The next change is here, so the toast that offered to undo the one before it is out of date. */
+  withdrawUndoOffer(): void {
+    if (this.withdrawUndo === null) return;
+    this.withdrawUndo();
+    this.withdrawUndo = null;
+  }
+
+  /** The editor's keys changed: the open editor names them. */
+  showFinishEditingKeys(): void {
+    if (this.openEditor !== null) nameTool(this.openEditor.doneTool, doneTitle(this.config.finishEditingKeys()));
   }
 
   /** The markdown of one block changed somewhere else; the open editor already shows its own text. */
@@ -209,12 +292,17 @@ export class DocView {
     open.area.setSelectionRange(open.area.value.length, open.area.value.length);
   }
 
+  /** Closes the open editor, if there is one; what was typed is in the document already. */
   finishEditing(): void {
     const blockId = this.editingBlockId;
     if (blockId === null) return;
     this.editingBlockId = null;
     this.openEditor = null;
     this.rebuildBlock(blockId);
+  }
+
+  isEditing(): boolean {
+    return this.editingBlockId !== null;
   }
 
   private rebuildBlock(blockId: string): void {
@@ -360,6 +448,7 @@ export class DocView {
           });
         },
       }),
+      this.splitTool({ docId, block: context.block, inRow: place.inRow }),
       toolButton({
         label: 'Delete',
         title: 'Delete this block',
@@ -367,16 +456,8 @@ export class DocView {
         run: () => {
           this.finishEditing();
           this.run(() => {
-            const removed = this.config.store.deleteBlock({ docId, blockId });
-            this.config.toasts.showWithAction({
-              message: 'Block deleted',
-              actionLabel: 'Undo',
-              onAction: () => {
-                this.run(() => {
-                  this.config.store.restoreBlock({ docId, removed });
-                });
-              },
-            });
+            this.config.store.deleteBlock({ docId, blockId });
+            this.offerUndo('Block deleted');
           });
         },
       }),
@@ -417,6 +498,14 @@ export class DocView {
       picker.value = '';
       if (files.length > 0) this.insertImages({ docId, blockId, area, files });
     });
+    const doneTool = toolButton({
+      label: 'Done',
+      title: doneTitle(this.config.finishEditingKeys()),
+      enabled: true,
+      run: () => {
+        this.finishEditing();
+      },
+    });
     tools.append(
       toolButton({
         label: 'Image…',
@@ -426,14 +515,7 @@ export class DocView {
           picker.click();
         },
       }),
-      toolButton({
-        label: 'Done',
-        title: 'Finish editing (Ctrl/Cmd+Enter or Esc)',
-        enabled: true,
-        run: () => {
-          this.finishEditing();
-        },
-      }),
+      doneTool,
       picker,
     );
 
@@ -441,16 +523,22 @@ export class DocView {
     preview.className = 'cd-content ed-preview';
     paint(preview, context.block.markdown);
 
-    area.addEventListener('input', () => {
+    const take = (change: TextChange): void => {
       growTextarea(area);
       paint(preview, area.value);
       this.run(() => {
-        this.config.store.setBlockMarkdown({ docId, blockId, markdown: area.value });
+        this.config.store.setBlockMarkdown({ docId, blockId, markdown: area.value, change });
       });
+    };
+    // Every new line starts a burst of its own, so undo takes back fast typing a line at a time.
+    let linesTyped = 0;
+    area.addEventListener('input', (event) => {
+      const inputType = event instanceof InputEvent ? event.inputType : '';
+      if (inputType === 'insertLineBreak') linesTyped += 1;
+      take(textChange({ inputType, linesTyped }));
     });
     area.addEventListener('keydown', (event) => {
-      const finish = event.key === 'Escape' || (event.key === 'Enter' && (event.ctrlKey || event.metaKey));
-      if (!finish) return;
+      if (event.key !== 'Escape') return;
       event.preventDefault();
       this.finishEditing();
     });
@@ -476,13 +564,13 @@ export class DocView {
     pane.append(area, preview);
 
     element.append(tools, pane, originCaption(context.block));
-    this.openEditor = { blockId, area, preview };
+    this.openEditor = { blockId, area, preview, doneTool, take };
     return element;
   }
 
   /**
-   * Puts the pictures into a block being edited, as a paragraph at the caret, through the same input
-   * path as typing. Reading them takes a moment; if the editor was closed meanwhile, they are added
+   * Puts the pictures into a block being edited, as a paragraph at the caret, the same way typing gets
+   * there. Reading them takes a moment; if the editor was closed meanwhile, they are added
    * to the end of the block instead of being lost with the closed editor.
    */
   private insertImages(target: { docId: string; blockId: string; area: HTMLTextAreaElement; files: File[] }): void {
@@ -495,14 +583,19 @@ export class DocView {
           const placed = withParagraphAt({ text: target.area.value, start, end, insert: markdown });
           target.area.value = placed.text;
           target.area.setSelectionRange(placed.caret, placed.caret);
-          target.area.dispatchEvent(new Event('input', { bubbles: true }));
+          open.take(PICTURE_ADDED);
           return;
         }
         this.run(() => {
           const block = this.config.store.docById(target.docId).blocks.find((candidate) => candidate.id === target.blockId);
           if (block === undefined) throw new Error('the block the picture was meant for is gone');
           const placed = withParagraphAt({ text: block.markdown, start: block.markdown.length, end: block.markdown.length, insert: markdown });
-          this.config.store.setBlockMarkdown({ docId: target.docId, blockId: target.blockId, markdown: placed.text });
+          this.config.store.setBlockMarkdown({
+            docId: target.docId,
+            blockId: target.blockId,
+            markdown: placed.text,
+            change: PICTURE_ADDED,
+          });
         });
       },
       (error: unknown) => {
@@ -549,7 +642,13 @@ export class DocView {
       const block = doc.blocks.find((candidate) => candidate.id === change.blockId);
       if (block === undefined) throw new Error('The block of that picture is no longer in the document.');
       const markdown = withPictureWidth({ markdown: block.markdown, number: change.number, widthPercent: change.widthPercent });
-      this.config.store.setBlockMarkdown({ docId: doc.id, blockId: block.id, markdown });
+      this.config.store.setBlockMarkdown({
+        docId: doc.id,
+        blockId: block.id,
+        markdown,
+        // The arrow keys go a few percent at a time; going on with them is one resize.
+        change: { label: 'resizing a picture', burst: `resizing picture ${String(change.number)}` },
+      });
     });
   }
 
@@ -657,6 +756,40 @@ export class DocView {
       if (element === undefined) return;
       element.classList.add('ed-flash');
       if (position === 0) element.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    });
+  }
+
+  /** The split tool: one press replaces the block with its pieces. */
+  private splitTool(context: { docId: string; block: Block; inRow: boolean }): HTMLButtonElement {
+    const { docId, block, inRow } = context;
+    const pieces = splitMarkdown(block.markdown);
+    const whole = pieces.length === 1;
+    return toolButton({
+      label: 'Split',
+      title: whole ? SPLIT_TOOL_TITLE_ONE_PART : inRow ? SPLIT_TOOL_TITLE_IN_ROW : SPLIT_TOOL_TITLE,
+      enabled: !whole && !inRow,
+      run: () => {
+        this.finishEditing();
+        // The pieces are there to be worked on: the first, which keeps the block's id, opens with the rest.
+        this.collapsedBlockIds.delete(block.id);
+        this.run(() => {
+          this.config.store.splitBlock({ docId, blockId: block.id, pieces });
+          this.offerUndo(`Split into ${String(pieces.length)} blocks`);
+        });
+      },
+    });
+  }
+
+  /** A toast that says what was just done and undoes it, until the next change. */
+  private offerUndo(message: string): void {
+    this.withdrawUndo = this.config.toasts.showWithAction({
+      message,
+      actionLabel: 'Undo',
+      onAction: () => {
+        this.run(() => {
+          this.config.store.undo();
+        });
+      },
     });
   }
 
@@ -810,13 +943,33 @@ function blockPlace(doc: Doc, index: number): BlockPlace {
   };
 }
 
+/** What an `input` event of the source editor did, as a change of the history. */
+function textChange(input: { inputType: string; linesTyped: number }): TextChange {
+  const { inputType, linesTyped } = input;
+  if (inputType === 'insertText' || inputType === 'insertCompositionText' || inputType === 'insertLineBreak') {
+    return { label: 'typing', burst: `typing line ${String(linesTyped)}` };
+  }
+  if (inputType === 'deleteByCut') return { label: 'cutting text', burst: null };
+  if (inputType.startsWith('delete')) return { label: 'deleting text', burst: 'deleting' };
+  if (inputType === 'insertFromPaste') return { label: 'pasting', burst: null };
+  return { label: 'a text change', burst: null };
+}
+
+function doneTitle(keys: string | null): string {
+  return keys === null ? 'Finish editing (Esc)' : `Finish editing (${keys} or Esc)`;
+}
+
+function nameTool(button: HTMLButtonElement, title: string): void {
+  button.title = title;
+  button.setAttribute('aria-label', title);
+}
+
 function toolButton(spec: { label: string; title: string; enabled: boolean; run: () => void }): HTMLButtonElement {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'ed-tool';
   button.textContent = spec.label;
-  button.title = spec.title;
-  button.setAttribute('aria-label', spec.title);
+  nameTool(button, spec.title);
   button.disabled = !spec.enabled;
   button.addEventListener('click', spec.run);
   return button;
