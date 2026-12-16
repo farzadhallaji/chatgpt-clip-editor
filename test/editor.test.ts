@@ -907,12 +907,12 @@ describe('splitting a block', () => {
     return { store, storage, log, idOf };
   }
 
-  it('puts the pieces in its place as a group, saves them, and Undo puts the block back', async () => {
+  it('puts the pieces in its place as blocks of their own, saves them, and Undo puts the block back', async () => {
     const { store, storage, log, idOf } = storeOf(['a', 'long', 'z']);
     const before = JSON.parse(JSON.stringify(store.activeDoc().blocks)) as unknown;
 
     store.splitBlock({ docId: 'doc-1', blockId: idOf('long'), pieces: ['p', 'q', 'r'] });
-    expect(layout(store)).toEqual(['a', ['p', 'q', 'r'], 'z']);
+    expect(layout(store)).toEqual(['a', 'p', 'q', 'r', 'z']);
     expect(log.events.at(-1)).toEqual({ kind: 'blocks', docId: 'doc-1', flashBlockIds: ['p', 'q', 'r'].map(idOf) });
     await store.flushSaves();
     expect(storedWorkspace(storage).docs[0]?.blocks.map((block) => block.markdown)).toEqual(['a', 'p', 'q', 'r', 'z']);
@@ -935,7 +935,17 @@ describe('splitting a block', () => {
     expect(store.activeDoc().blocks.map((block) => block.origin)).toEqual([delivered.origin, delivered.origin]);
 
     await store.consumeClips();
-    expect(layout(store)).toEqual([['p', 'q']]);
+    expect(layout(store)).toEqual(['p', 'q']);
+  });
+
+  it('leaves the pieces to be grouped as one likes, also after splitting one again', () => {
+    const { store, idOf } = storeOf(['long']);
+    store.splitBlock({ docId: 'doc-1', blockId: idOf('long'), pieces: ['p', 'q', 'r', 's'] });
+    store.groupWithNext({ docId: 'doc-1', blockId: idOf('q') });
+    expect(layout(store)).toEqual(['p', ['q', 'r'], 's']);
+    store.splitBlock({ docId: 'doc-1', blockId: idOf('p'), pieces: ['t', 'u'] });
+    store.groupWithNext({ docId: 'doc-1', blockId: idOf('t') });
+    expect(layout(store)).toEqual([['t', 'u'], ['q', 'r'], 's']);
   });
 
   it('keeps the pieces of a grouped block in its group, where a piece can be split again', () => {

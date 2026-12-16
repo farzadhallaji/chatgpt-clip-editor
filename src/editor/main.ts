@@ -41,8 +41,7 @@ const TYPING_SAVE_DELAY_MS = 400;
  * so each change of such a block holds that much; the limit keeps those from filling the tab's memory.
  */
 const HISTORY_LIMITS: HistoryLimits = { steps: 200, characters: 128 * 1024 * 1024, burstPauseMs: 1000 };
-const FIRST_DOC_TITLE = 'Clips';
-/** A document from the New button starts untitled, so the title input invites a name right away. */
+/** Every document starts untitled, the first one too, so the title input invites a name right away. */
 const NEW_DOC_TITLE = '';
 const UNTITLED_LABEL = 'Untitled document';
 const PREVIEW_CHARS = 110;
@@ -131,7 +130,7 @@ async function start(page: EditorPage, toasts: ToastHost): Promise<void> {
     storage: chromeLocalStorage,
     makeId: newId,
     now: isoNow,
-    firstDocTitle: FIRST_DOC_TITLE,
+    firstDocTitle: NEW_DOC_TITLE,
   });
   if (load.kind === 'unreadable') {
     const rawJson = load.rawJson;

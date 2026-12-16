@@ -1,6 +1,6 @@
 /**
- * The active document in the main area: its printable title, one element per block, the hover tools,
- * and the side-by-side source/preview editor.
+ * The active document in the main area: one element per block, the hover tools, and the side-by-side
+ * source/preview editor.
  *
  * The view never mutates the workspace: every tool calls the store, and the store calls back with
  * what changed (see ./app.ts), which is when the view redraws exactly that part. The one thing the
@@ -14,7 +14,7 @@
  * A picture of a rendered block is resized with the corner handle of ./pictureHandle.ts, which
  * writes its width into the block's Markdown (see `withPictureWidth`).
  *
- * The split tool cuts a block into smaller ones (see src/render/split.ts), which are drawn as a group.
+ * The split tool cuts a block into smaller ones (see src/render/split.ts), which can then be grouped.
  *
  * An undone or redone step is drawn with the blocks it changed flashing, the first of them scrolled
  * into view. The source of the block being edited follows it too, with the caret where the text
@@ -53,8 +53,6 @@ type DocViewConfig = {
   toasts: ToastHost;
   /** The keys that finish editing a block, as text, or null when it has none but Escape. */
   finishEditingKeys: () => string | null;
-  /** Heading shown while the active document has no title of its own. */
-  untitledHeading: string;
   /** The most bytes one pasted, dropped or picked picture may have. */
   imageMaxBytes: number;
 };
@@ -88,10 +86,18 @@ type BlockPlace = {
   canMoveLeft: boolean;
   canMoveRight: boolean;
   canSitBeside: boolean;
-  canGroupWithNext: boolean;
+  grouping: Grouping;
+};
+/** Whether a block can be grouped with the one below it, or what is in the way. */
+type Grouping = 'possible' | 'grouped-already' | 'not-last-in-row' | 'nothing-below';
+const GROUP_TOOL_TITLES: Record<Grouping, string> = {
+  possible: 'Group with the block below',
+  'grouped-already': 'Already in a group with the next block: press Ungroup first to group them another way',
+  'not-last-in-row': 'Group this row from its last block',
+  'nothing-below': 'There is no block below to group with',
 };
 const COPY_TOOL_TITLE = 'Copy this block';
-const SPLIT_TOOL_TITLE = 'Split this block into smaller blocks, kept as a group';
+const SPLIT_TOOL_TITLE = 'Split this block into smaller blocks';
 const SPLIT_TOOL_TITLE_IN_ROW = 'A block beside another cannot be split: put it on a line of its own first';
 const SPLIT_TOOL_TITLE_ONE_PART = 'This block has only one part, so there is nothing to split';
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
@@ -102,7 +108,6 @@ const EMPTY_DOC_TEXT =
 export class DocView {
   private readonly config: DocViewConfig;
   private readonly article: HTMLElement;
-  private readonly heading: HTMLHeadingElement;
   private readonly emptyHint: HTMLParagraphElement;
   private blockElements = new Map<string, HTMLElement>();
   private editingBlockId: string | null = null;
@@ -125,8 +130,6 @@ export class DocView {
     this.config = config;
     this.article = document.createElement('article');
     this.article.className = 'cd-doc';
-    this.heading = document.createElement('h1');
-    this.heading.className = 'cd-doc-title';
     this.emptyHint = document.createElement('p');
     this.emptyHint.className = 'ed-doc-hint';
     this.emptyHint.textContent = EMPTY_DOC_TEXT;
@@ -158,13 +161,7 @@ export class DocView {
   }
 
   render(): void {
-    this.renderTitle();
     this.renderBlocks([]);
-  }
-
-  renderTitle(): void {
-    const title = this.config.store.activeDoc().title;
-    this.heading.textContent = title.trim().length === 0 ? this.config.untitledHeading : title;
   }
 
   /** Rebuilds the block list. A block being edited keeps its element, so the source stays as typed. */
@@ -210,7 +207,7 @@ export class DocView {
     });
     this.blockElements = elements;
     this.groupElements = groups;
-    this.article.replaceChildren(this.heading, ...children.flat());
+    this.article.replaceChildren(...children.flat());
     if (doc.blocks.length === 0) this.article.append(this.emptyHint);
     this.flash(flashBlockIds);
     // After the flash, which expands a collapsed group: a source out of sight cannot take the focus.
@@ -224,7 +221,6 @@ export class DocView {
   renderRestored(change: { before: Doc | null; switched: boolean }): void {
     const { before, switched } = change;
     const doc = this.config.store.activeDoc();
-    this.renderTitle();
     const changed = before === null ? [] : changedBlockIds({ before, after: doc });
     const only = changed.length === 1 ? changed[0] : undefined;
     if (before === null || switched || !sameLayout(before, doc)) {
@@ -439,8 +435,8 @@ export class DocView {
       }),
       toolButton({
         label: 'Group',
-        title: 'Group with the block below',
-        enabled: place.canGroupWithNext,
+        title: GROUP_TOOL_TITLES[place.grouping],
+        enabled: place.grouping === 'possible',
         run: () => {
           this.finishEditing();
           this.run(() => {
@@ -939,8 +935,14 @@ function blockPlace(doc: Doc, index: number): BlockPlace {
     canMoveLeft: index > row.start,
     canMoveRight: index < row.end,
     canSitBeside: previous !== undefined && previous.groupId === block.groupId,
-    canGroupWithNext: index === unit.end && unitIndex < units.length - 1,
+    grouping: groupingAt({ grouped: block.groupId !== null, lastOfUnit: index === unit.end, lastUnit: unitIndex === units.length - 1 }),
   };
+}
+
+function groupingAt(place: { grouped: boolean; lastOfUnit: boolean; lastUnit: boolean }): Grouping {
+  if (place.grouped && !place.lastOfUnit) return 'grouped-already';
+  if (place.lastUnit) return 'nothing-below';
+  return place.lastOfUnit ? 'possible' : 'not-last-in-row';
 }
 
 /** What an `input` event of the source editor did, as a change of the history. */

@@ -142,15 +142,6 @@
   background: var(--cd-surface);
 }
 
-.cd-doc-title {
-  margin: 0 0 1.5rem;
-  font-family: ui-sans-serif, system-ui, "Segoe UI", Helvetica, Arial, sans-serif;
-  font-size: 1.9rem;
-  font-weight: 650;
-  line-height: 1.25;
-  color: var(--cd-heading);
-}
-
 .cd-block {
   margin: 0 0 1.25rem;
 }
@@ -387,6 +378,16 @@
   margin: 0;
   padding-left: 1.4em;
   line-height: 1.6;
+}
+
+/* Nothing in a document names it, so in a file of several a line marks where the next one starts; on
+   paper a new page does (see the print rules below). */
+@media screen {
+  .cd-doc + .cd-doc {
+    margin-top: 2.5rem;
+    border-top: 1px solid var(--cd-rule);
+    padding-top: 2.5rem;
+  }
 }
 
 @page {

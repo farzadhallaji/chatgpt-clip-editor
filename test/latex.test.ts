@@ -210,18 +210,14 @@ describe('LaTeX of pictures', () => {
 });
 
 describe('LaTeX of a whole document', () => {
-  it('is a pdfLaTeX file with the preamble, the title and every block', () => {
+  it('is a pdfLaTeX file with the preamble and every block, and without the title', () => {
     const latex = documentLatexDraft(
       doc({ title: 'Notes on α', blocks: [{ markdown: '## One', beside: false }, { markdown: 'Two', beside: false }] }),
     ).finish(new Map()).latex;
     expect(latex.startsWith('% Compile with pdfLaTeX.\n\\documentclass[11pt]{article}\n\\usepackage[a4paper,margin=25mm]{geometry}\n')).toBe(true);
     expect(latex).toContain('\\usepackage{hyperref}\n\\providecommand{\\N}{\\mathbb{N}}');
-    expect(latex).toContain('\\title{Notes on \\ensuremath{\\alpha}}\n\\author{}\n\\date{}\n\n\\begin{document}\n\\maketitle\n\n\\section*{One}\n\nTwo\n\n\\end{document}\n');
-  });
-
-  it('leaves out the title when the document has none', () => {
-    const latex = documentLatexDraft(doc({ title: '  ', blocks: [{ markdown: 'x', beside: false }] })).finish(new Map()).latex;
-    expect(latex).not.toContain('\\title');
+    expect(latex.endsWith('\n\n\\begin{document}\n\\section*{One}\n\nTwo\n\n\\end{document}\n')).toBe(true);
+    expect(latex).not.toContain('Notes on');
     expect(latex).not.toContain('\\maketitle');
   });
 
@@ -249,8 +245,10 @@ describe('LaTeX of a whole document', () => {
     );
   });
 
-  it('lists the characters of the title and every block that pdfLaTeX has no form for', () => {
-    const output = documentLatexDraft(doc({ title: 'A 😀', blocks: [{ markdown: '✨', beside: false }] })).finish(new Map());
+  it('lists the characters of every block that pdfLaTeX has no form for', () => {
+    const output = documentLatexDraft(
+      doc({ title: 'A 🚀', blocks: [{ markdown: '😀', beside: false }, { markdown: '✨', beside: false }] }),
+    ).finish(new Map());
     expect(output.unsupportedCharacters).toEqual(['😀', '✨']);
   });
 });

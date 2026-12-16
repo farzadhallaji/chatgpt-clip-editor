@@ -258,12 +258,12 @@ describe('buildZip', () => {
     const first = zip.file('documents/01-Alpha.md');
     expect(first).not.toBeNull();
     expect(first === null ? '' : await first.async('string')).toBe(
-      `# Alpha\n\n# Intro\n\nFirst block.\n\n${HOSTILE_MARKDOWN}\n`,
+      `# Intro\n\nFirst block.\n\n${HOSTILE_MARKDOWN}\n`,
     );
 
     const second = zip.file('documents/02-untitled-2b1f0c9e.md');
     expect(second).not.toBeNull();
-    expect(second === null ? '' : await second.async('string')).toBe('#   ...  \n\nSecond doc.\n');
+    expect(second === null ? '' : await second.async('string')).toBe('Second doc.\n');
 
     const json = zip.file('workspace.json');
     expect(json).not.toBeNull();
@@ -288,9 +288,9 @@ describe('buildZip', () => {
 });
 
 describe('documentMarkdown', () => {
-  test('is the title as a heading, then every block as written, a blank line apart', () => {
+  test('is every block as written, a blank line apart, without the title', () => {
     const doc = makeDoc('d1', 'Notes', [manualBlock('b1', '# Intro\n\n$x^2$'), manualBlock('b2', '![dot](data:image/png;base64,AA==){width=30%}')]);
-    expect(documentMarkdown(doc)).toBe('# Notes\n\n# Intro\n\n$x^2$\n\n![dot](data:image/png;base64,AA==){width=30%}\n');
+    expect(documentMarkdown(doc)).toBe('# Intro\n\n$x^2$\n\n![dot](data:image/png;base64,AA==){width=30%}\n');
   });
 });
 

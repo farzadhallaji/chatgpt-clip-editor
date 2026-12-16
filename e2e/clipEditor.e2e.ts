@@ -66,8 +66,8 @@ import type { ExtensionRun } from './extensionRun';
 import { editorPages, launchExtension, openChatPage } from './extensionRun';
 import { ARTIFACT_ROOT, DOWNLOAD_DIR } from './paths';
 
-/** The title of the document the editor creates on first run. */
-const FIRST_DOC_TITLE = 'Clips';
+/** The title the export stories give their document: the name of its files, and nowhere in its text. */
+const DOC_TITLE = 'Autumn notebook';
 const EDITED_BLOCK_TEX = 'a^2 + b^2 = c^2';
 const EDITED_BLOCK_MARKDOWN = `Edited in the browser.\n\n$$${EDITED_BLOCK_TEX}$$`;
 /** A block far taller than the screen: forty one-line paragraphs. */
@@ -151,6 +151,7 @@ const exported = {
   docHtml: `${DOWNLOAD_DIR}/document.html`,
   allHtml: `${DOWNLOAD_DIR}/everything.html`,
   allZip: `${DOWNLOAD_DIR}/everything.zip`,
+  severalHtml: `${DOWNLOAD_DIR}/everything-with-several-documents.html`,
   nightHtml: `${DOWNLOAD_DIR}/exported-while-on-night.html`,
   markdown: `${DOWNLOAD_DIR}/document.md`,
   latexZip: `${DOWNLOAD_DIR}/document-latex.zip`,
@@ -450,15 +451,16 @@ test('workspace: the open-tabs drawer, editing a block, and persistence across a
     expect((await storedWorkspace(editor)).docs[0]?.blocks.map((block) => block.groupId)).toEqual([null, null, null]);
   });
 
-  await test.step('f2b) a long response splits beside Group into a group of its sections, and Undo puts it back', async () => {
+  await test.step('f2b) a long response splits beside Group into its sections, which can be grouped, and Undo puts it back', async () => {
     const before = (await storedWorkspace(editor)).docs[0]?.blocks;
+    if (before === undefined) throw new Error('the workspace holds no document');
     await editor.locator('#ed-add-text').click();
     const last = editor.locator(BLOCKS).last();
     await last.locator('textarea.ed-source').fill(SPLIT_RESPONSE_MARKDOWN);
     await last.getByRole('button', { name: 'Finish editing (Ctrl+Enter or Esc)' }).click();
     await last.hover();
-    const split = last.getByRole('button', { name: 'Split this block into smaller blocks, kept as a group' });
-    const groupBox = await last.getByRole('button', { name: 'Group with the block below' }).boundingBox();
+    const split = last.getByRole('button', { name: 'Split this block into smaller blocks' });
+    const groupBox = await last.locator('.ed-tool', { hasText: /^Group$/ }).boundingBox();
     const splitBox = await split.boundingBox();
     if (groupBox === null || splitBox === null) throw new Error('the Group or Split tool is not on screen');
     expect(splitBox.y).toBe(groupBox.y);
@@ -467,32 +469,43 @@ test('workspace: the open-tabs drawer, editing a block, and persistence across a
 
     await split.click();
     const group = editor.locator('#ed-doc-area .ed-group');
-    await expect(group.locator('.ed-group-label')).toHaveText('Group · 3 blocks');
+    const pieces = editor.locator(`${BLOCKS}:nth-of-type(n + ${String(before.length + 1)})`);
+    await expect(pieces).toHaveCount(3);
     // The fence and the formula of the first section are whole, its # comment line no heading.
-    await expect(group.locator('.cd-block').nth(1).locator('pre')).toContainText('# not a heading');
-    await expect(group.locator('.cd-block').nth(1).locator('.katex-display')).toHaveCount(1);
+    await expect(pieces.nth(1).locator('pre')).toContainText('# not a heading');
+    await expect(pieces.nth(1).locator('.katex-display')).toHaveCount(1);
     await editor.screenshot({ path: `${ARTIFACT_ROOT}/f2b-split.png`, fullPage: true });
 
     // The second section: its heading with its text, and the list; then the list item by item.
-    const second = group.locator('.cd-block').nth(2);
+    const second = pieces.nth(2);
     await second.hover();
-    await second.getByRole('button', { name: 'Split this block into smaller blocks, kept as a group' }).click();
-    await expect(group.locator('.cd-block')).toHaveCount(4);
-    const list = group.locator('.cd-block').nth(3);
+    await second.getByRole('button', { name: 'Split this block into smaller blocks' }).click();
+    await expect(pieces).toHaveCount(4);
+    const list = pieces.nth(3);
     await list.hover();
-    await list.getByRole('button', { name: 'Split this block into smaller blocks, kept as a group' }).click();
-    await expect(group.locator('.cd-block')).toHaveCount(5);
-    expect(await group.locator('.cd-block ol').evaluateAll((nodes) => nodes.map((node) => (node as HTMLOListElement).start))).toEqual([1, 2]);
+    await list.getByRole('button', { name: 'Split this block into smaller blocks' }).click();
+    await expect(pieces).toHaveCount(5);
+    expect(await pieces.locator('ol').evaluateAll((nodes) => nodes.map((node) => (node as HTMLOListElement).start))).toEqual([1, 2]);
 
     // Only the latest change is on offer in a toast; the keys go on from there.
     const undo = editor.locator(EDITOR_TOAST, { hasText: 'Split into' }).getByRole('button', { name: 'Undo' });
     await expect(undo).toHaveCount(1);
     await undo.click();
-    await expect(group.locator('.cd-block')).toHaveCount(4);
+    await expect(pieces).toHaveCount(4);
     await expect(undo).toHaveCount(0);
-    await editor.keyboard.press('Control+z');
+
+    // Any pieces make a group, right after the split: here the two in the middle.
+    await expect(group).toHaveCount(0);
+    await pieces.nth(1).hover();
+    await pieces.nth(1).getByRole('button', { name: 'Group with the block below' }).click();
+    await expect(group.locator('.ed-group-label')).toHaveText('Group · 2 blocks');
+    await editor.screenshot({ path: `${ARTIFACT_ROOT}/f2b-split-grouped.png`, fullPage: true });
     await editor.keyboard.press('Control+z');
     await expect(group).toHaveCount(0);
+
+    await editor.keyboard.press('Control+z');
+    await editor.keyboard.press('Control+z');
+    await expect(pieces).toHaveCount(1);
     await expect(editor.locator(BLOCKS).last().locator('h2')).toHaveCount(2);
     await editor.locator(BLOCKS).last().getByRole('button', { name: 'Delete this block' }).click();
     expect((await storedWorkspace(editor)).docs[0]?.blocks).toEqual(before);
@@ -893,13 +906,15 @@ test('transfer: export, offline rendering, import and print', async () => {
   await expect(editor.locator('.cd-svg-source')).toHaveCount(1);
 
   await test.step('f) every export renders offline, with its math and its picture', async () => {
-    await expect(editor.locator('#ed-doc-title')).toHaveValue(FIRST_DOC_TITLE);
+    await expect(editor.locator('#ed-doc-title')).toHaveValue('');
+    await editor.locator('#ed-doc-title').fill(DOC_TITLE);
+    await expect(editor.locator('.ed-doc-name')).toHaveText(DOC_TITLE);
 
     const docHtmlName = await downloadExport(editor, {
       menuItemId: 'ed-export-doc-html',
       saveAs: exported.docHtml,
     });
-    expect(docHtmlName).toBe(`${FIRST_DOC_TITLE}.html`);
+    expect(docHtmlName).toBe(`${DOC_TITLE}.html`);
     const allHtmlName = await downloadExport(editor, {
       menuItemId: 'ed-export-all-html',
       saveAs: exported.allHtml,
@@ -953,7 +968,7 @@ test('transfer: export, offline rendering, import and print', async () => {
     expect(drawn.naturalWidth).toBeGreaterThan(0);
     expect(drawn.naturalHeight).toBeGreaterThan(0);
 
-    await expect(offline.locator('h1.cd-doc-title')).toHaveText(FIRST_DOC_TITLE);
+    await expect(offline.locator('body')).not.toContainText(DOC_TITLE);
     // The file says the width the editor showed, and its own stylesheet turns that into the column.
     expect(await offline.locator('body').getAttribute('data-doc-width')).toBe('normal');
     expect(await offline.locator('article.cd-doc').evaluate((node: Element) => getComputedStyle(node).maxWidth)).toBe('736px');
@@ -968,12 +983,12 @@ test('transfer: export, offline rendering, import and print', async () => {
     const entries = Object.keys(zip.files).sort();
     expect(entries).toContain('workspace.json');
     expect(entries).toContain('workspace.html');
-    expect(entries).toContain(`documents/01-${FIRST_DOC_TITLE}.md`);
+    expect(entries).toContain(`documents/01-${DOC_TITLE}.md`);
     const zipped = JSON.parse(await zipEntryText(zip, 'workspace.json')) as StoredWorkspace;
     expect(zipped.docs).toHaveLength(1);
     expect(zipped.docs[0]?.blocks).toHaveLength(1);
-    const markdown = await zipEntryText(zip, `documents/01-${FIRST_DOC_TITLE}.md`);
-    expect(markdown).toContain(`# ${FIRST_DOC_TITLE}`);
+    const markdown = await zipEntryText(zip, `documents/01-${DOC_TITLE}.md`);
+    expect(markdown).not.toContain(DOC_TITLE);
     expect(markdown).toContain(LEGACY_DISPLAY_TEX);
     expect(markdown).toContain('```svg');
     expect(await zipEntryText(zip, 'workspace.html')).toContain('class="cd-svg"');
@@ -1005,6 +1020,19 @@ test('transfer: export, offline rendering, import and print', async () => {
     }
     expect(after.activeDocId).toBe(original.id);
     await editor.screenshot({ path: `${ARTIFACT_ROOT}/g1-after-import.png`, fullPage: true });
+
+    // No title opens a document, so in one file of several a line marks where each next one starts.
+    await downloadExport(editor, { menuItemId: 'ed-export-all-html', saveAs: exported.severalHtml });
+    const reader = await run.context.newPage();
+    await reader.goto(`file://${exported.severalHtml}`, { waitUntil: 'load' });
+    const linesAbove = (): Promise<string[]> =>
+      reader.locator('article.cd-doc').evaluateAll((docs: Element[]) => docs.map((doc) => getComputedStyle(doc).borderTopWidth));
+    expect(await linesAbove()).toEqual(['0px', '1px', '1px']);
+    await reader.screenshot({ path: `${ARTIFACT_ROOT}/g2-several-documents.png`, fullPage: true });
+    // On paper each starts on a page of its own instead.
+    await reader.emulateMedia({ media: 'print' });
+    expect(await linesAbove()).toEqual(['0px', '0px', '0px']);
+    await reader.close();
   });
 
   await test.step('h) print media hides the editor chrome, and both PDFs are produced', async () => {
@@ -1027,8 +1055,7 @@ test('transfer: export, offline rendering, import and print', async () => {
     }
     // Where a block came from prints while the Settings switch shows it (step f3 turns it off).
     expect(await displayOf(editor.locator('#ed-doc-area .ed-origin').first())).not.toBe('none');
-    await expect(editor.locator('h1.cd-doc-title')).toBeVisible();
-    await expect(editor.locator('h1.cd-doc-title')).toHaveText(FIRST_DOC_TITLE);
+    await expect(editor.locator('#ed-doc-area')).not.toContainText(DOC_TITLE);
     expect(await displayOf(editor.locator('#ed-doc-area .cd-content').first())).not.toBe('none');
     await editor.screenshot({ path: `${ARTIFACT_ROOT}/h1-editor-print-media.png`, fullPage: true });
 
@@ -1055,7 +1082,7 @@ test('transfer: export, offline rendering, import and print', async () => {
       window.dispatchEvent(new Event('afterprint'));
       return { seen, restored: document.title };
     });
-    expect(printed.seen).toBe(FIRST_DOC_TITLE);
+    expect(printed.seen).toBe(DOC_TITLE);
     expect(printed.restored).toBe('ChatGPT Clip Editor');
 
     const offline = await run.context.newPage();
@@ -1104,22 +1131,22 @@ test('transfer: export, offline rendering, import and print', async () => {
     await editor.screenshot({ path: `${ARTIFACT_ROOT}/i1-copy-menu-row.png`, animations: 'disabled' });
     await editor.keyboard.press('Escape');
 
-    expect(await downloadExport(editor, { menuItemId: 'ed-export-doc-markdown', saveAs: exported.markdown })).toBe(`${FIRST_DOC_TITLE}.md`);
+    expect(await downloadExport(editor, { menuItemId: 'ed-export-doc-markdown', saveAs: exported.markdown })).toBe(`${DOC_TITLE}.md`);
     expect(readFileSync(exported.markdown, 'utf8')).toBe(
-      `# ${FIRST_DOC_TITLE}\n\n${clippedMarkdown}\n\n${besideMarkdown}\n`,
+      `${clippedMarkdown}\n\n${besideMarkdown}\n`,
     );
 
-    expect(await downloadExport(editor, { menuItemId: 'ed-export-doc-latex', saveAs: exported.latexZip })).toBe(`${FIRST_DOC_TITLE}.zip`);
+    expect(await downloadExport(editor, { menuItemId: 'ed-export-doc-latex', saveAs: exported.latexZip })).toBe(`${DOC_TITLE}.zip`);
     const zip = await new JSZip().loadAsync(readFileSync(exported.latexZip));
     const entries = Object.keys(zip.files).filter((name) => !name.endsWith('/'));
     expect(entries.sort()).toEqual([
-      `${FIRST_DOC_TITLE}.tex`,
+      `${DOC_TITLE}.tex`,
       'pictures/picture-1.png',
       'pictures/picture-2.png',
       'pictures/picture-3.png',
     ]);
-    const tex = await zipEntryText(zip, `${FIRST_DOC_TITLE}.tex`);
-    expect(tex).toContain(`\\title{${FIRST_DOC_TITLE}}`);
+    const tex = await zipEntryText(zip, `${DOC_TITLE}.tex`);
+    expect(tex).not.toContain(DOC_TITLE);
     expect(tex).toContain('\\begin{minipage}[t]{\\dimexpr(\\linewidth-1.5em*1)/2\\relax}');
     expect(tex).toContain('\\includegraphics[width=0.3\\linewidth]{pictures/picture-2.png}');
     expect(tex).toContain('\\includegraphics[width=0.005\\linewidth]{pictures/picture-3.png}');
@@ -1365,7 +1392,7 @@ test('night theme: the editor, the printed page and an exported file', async () 
       menuItemId: 'ed-export-doc-html',
       saveAs: exported.nightHtml,
     });
-    expect(fileName).toBe(`${FIRST_DOC_TITLE}.html`);
+    expect(fileName).toBe('Untitled document.html');
     expect(readFileSync(exported.nightHtml, 'utf8')).toContain('<html data-theme="system">');
 
     const reader = await run.context.newPage();
@@ -1414,12 +1441,13 @@ test('night theme: the editor, the printed page and an exported file', async () 
       ),
     ).toBeGreaterThanOrEqual(READABLE_CONTRAST);
 
-    // Exporting one document needs a title for its file name; without one it reports, in the toast
-    // whose fill is the one colour of the page that is not taken from the surrounding chrome.
+    // Exporting one document needs a title a file can be named after; any other is reported, in the
+    // toast whose fill is the one colour of the page that is not taken from the surrounding chrome.
+    await editor.locator('#ed-doc-title').fill('???');
     await editor.locator('#ed-export').click();
     await editor.locator('#ed-export-doc-html').click();
     const failure = editor.locator(`${EDITOR_TOAST}.ed-toast-error`);
-    await expect(failure).toContainText('Give the document a title first');
+    await expect(failure).toContainText('This title cannot name a file');
     expect(await brightness(editor, '.ed-toast-error', 'background')).toBeLessThan(DARK_BELOW);
     expect(
       await paintedContrast(

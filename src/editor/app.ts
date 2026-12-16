@@ -7,7 +7,7 @@
  */
 
 import { describeError } from '../errorText';
-import type { DocumentWidth, Workspace } from '../model';
+import type { Doc, DocumentWidth, Workspace } from '../model';
 import type { ExportAssets } from '../transfer/exportHtml';
 import type { DocViewElements } from './docView';
 import { DocView } from './docView';
@@ -57,7 +57,7 @@ type AppConfig = {
   shortcutKeys: ShortcutKeys;
   /** Title given to a document created with the New button. */
   newDocTitle: string;
-  /** Shown instead of an empty title in the document list, the document heading and the print title. */
+  /** What a document without a title is called in the document list, and the files saved from it. */
   untitledLabel: string;
   /** Length of the plain-text preview of a message in the open-tabs drawer. */
   previewChars: number;
@@ -95,7 +95,6 @@ export function startApp(config: AppConfig): void {
     store,
     toasts: config.toasts,
     finishEditingKeys: () => config.shortcutKeys.labelOf('finishEditing'),
-    untitledHeading: config.untitledLabel,
     imageMaxBytes: config.imageMaxBytes,
   });
 
@@ -121,8 +120,12 @@ export function startApp(config: AppConfig): void {
     today: config.today,
     everythingTitle: config.everythingTitle,
     everythingFileStem: config.everythingFileStem,
-    untitledPrintTitle: config.untitledLabel,
+    documentName,
   });
+
+  function documentName(doc: Doc): string {
+    return doc.title.trim().length === 0 ? config.untitledLabel : doc.title;
+  }
 
   function run(action: () => void): void {
     try {
@@ -144,7 +147,7 @@ export function startApp(config: AppConfig): void {
       open.className = 'ed-doc-open';
       const label = document.createElement('span');
       label.className = 'ed-doc-name';
-      label.textContent = doc.title.trim().length === 0 ? config.untitledLabel : doc.title;
+      label.textContent = documentName(doc);
       const count = document.createElement('span');
       count.className = 'ed-doc-count';
       count.textContent = doc.blocks.length === 1 ? '1 block' : `${doc.blocks.length} blocks`;
@@ -214,7 +217,6 @@ export function startApp(config: AppConfig): void {
       renderDocList();
       if (event.docId !== active) return;
       syncTitleInput();
-      docView.renderTitle();
       return;
     }
     if (event.kind === 'blocks') {

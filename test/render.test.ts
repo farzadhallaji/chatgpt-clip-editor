@@ -652,7 +652,8 @@ describe('renderDocumentHtml', () => {
     const host = parse(html);
     const article = host.querySelector('article.cd-doc');
     if (article === null) throw new Error('no article.cd-doc was rendered');
-    expect(article.children[0]?.outerHTML).toBe('<h1 class="cd-doc-title">Notes</h1>');
+    expect([...article.children].map((child) => child.className)).toEqual(['cd-block', 'cd-block']);
+    expect(html).not.toContain('Notes');
     const contents = [...article.querySelectorAll('.cd-block > .cd-content')];
     expect(contents.length).toBe(2);
     const [mathBlock, svgBlock] = contents;
@@ -667,21 +668,9 @@ describe('renderDocumentHtml', () => {
     const article = parse(renderDocumentHtml(doc)).querySelector('article.cd-doc');
     if (article === null) throw new Error('no article.cd-doc was rendered');
     expect([...article.children].map((child) => [child.className, child.textContent?.replace(/\s+/g, '')])).toEqual([
-      ['cd-doc-title', 'Rows'],
       ['cd-row', 'abc'],
       ['cd-block', 'd'],
     ]);
     expect(article.querySelectorAll('.cd-row > .cd-block > .cd-content')).toHaveLength(3);
-  });
-
-  it('escapes the document title', () => {
-    const html = renderDocumentHtml(manualDoc('A & B <script>alert(1)</script>', []));
-    expect(html).toContain(
-      '<h1 class="cd-doc-title">A &amp; B &lt;script&gt;alert(1)&lt;/script&gt;</h1>',
-    );
-    expect(parse(html).querySelector('script')).toBeNull();
-    expect(parse(html).querySelector('.cd-doc-title')?.textContent).toBe(
-      'A & B <script>alert(1)</script>',
-    );
   });
 });

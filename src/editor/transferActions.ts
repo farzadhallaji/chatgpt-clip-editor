@@ -53,8 +53,8 @@ type TransferActionsConfig = {
   everythingTitle: string;
   /** File name of a whole-workspace export, before the date and the extension. */
   everythingFileStem: string;
-  /** Printed instead of an empty document title. */
-  untitledPrintTitle: string;
+  /** What a document is called outside the page: its title, or the name that stands for none. */
+  documentName: (doc: Doc) => string;
 };
 
 const HTML_MIME = 'text/html;charset=utf-8';
@@ -71,12 +71,15 @@ export function installTransferActions(config: TransferActionsConfig): void {
     config.toasts.show({ message: describeError(error), kind: 'error' });
   }
 
-  /** The name an export of `doc` is saved under, before its extension; null, said so, without a title. */
+  /**
+   * The name an export of `doc` is saved under, before its extension; null, said so, for a title of
+   * nothing but characters a file name cannot hold.
+   */
   function fileStem(doc: Doc): string | null {
     try {
-      return safeFileName(doc.title);
+      return safeFileName(config.documentName(doc));
     } catch {
-      config.toasts.show({ message: 'Give the document a title first', kind: 'error' });
+      config.toasts.show({ message: 'This title cannot name a file: put a letter or a digit in it first', kind: 'error' });
       return null;
     }
   }
@@ -92,7 +95,12 @@ export function installTransferActions(config: TransferActionsConfig): void {
       try {
         const assets = await config.loadAssets();
         const workspace = { ...config.store.getWorkspace(), docs: [doc], activeDocId: doc.id };
-        const html = buildStandaloneHtml({ workspace, title: doc.title, assets, documentWidth: config.documentWidth() });
+        const html = buildStandaloneHtml({
+          workspace,
+          title: config.documentName(doc),
+          assets,
+          documentWidth: config.documentWidth(),
+        });
         downloadFile({ blob: new Blob([html], { type: HTML_MIME }), fileName });
       } catch (error) {
         report(error);
@@ -209,7 +217,7 @@ export function installTransferActions(config: TransferActionsConfig): void {
     config.finishEditing();
     const doc = config.store.activeDoc();
     const pageTitle = document.title;
-    document.title = doc.title.trim().length === 0 ? config.untitledPrintTitle : doc.title;
+    document.title = config.documentName(doc);
     window.addEventListener(
       'afterprint',
       () => {

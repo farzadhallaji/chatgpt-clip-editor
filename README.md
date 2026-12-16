@@ -139,8 +139,9 @@ open tabs** drawer offers a **Reload tab** button for it.
   **Add all responses** takes every assistant message of that conversation.
 - The sidebar switches documents, **New** adds one, **×** deletes one (never the last one, and with a
   confirmation). The button at its top left collapses it to a narrow strip and expands it again; it
-  stays as you left it. The title field names the active document; **+ Text block** adds a block of your
-  own.
+  stays as you left it. The title field names the active document in the sidebar and the files
+  saved from it; the title is never written above the blocks, and without one the name is “Untitled
+  document”. **+ Text block** adds a block of your own.
 - A block's hover tools are **▾** (collapse), **Edit**, the copy tool (two overlapping squares),
   **↑**, **↓**, **+** (insert a text block below), **Beside**, **Group**, **Split** and **Delete**
   (the last two with an **Undo** toast, until the next change). Double-clicking a block edits it too.
@@ -180,12 +181,12 @@ open tabs** drawer offers a **Reload tab** button for it.
   own **▾** (collapse the group to its first block's first lines), **↑** / **↓** (move the whole
   group past its neighbour) and **Ungroup**. **Group** on a group's last block takes in the block
   below it, which merges two groups. Inside a group, **↑** / **↓** reorder its blocks and rows, and
-  **+** adds a block to it; a block outside moves past a whole group in one step. A row can sit in a
-  group, but never reaches out of one. Groups are saved and exported; paper and an exported file
-  show the blocks without the frame.
-- **Split** cuts a block into smaller ones, which come out as a group; **Ungroup** sets them free. The
-  first press cuts at the highest headings that divide the block, or, without any, at every
-  paragraph, list, table, formula, code block and picture. A heading stays with the part after it,
+  **+** adds a block to it; a block outside moves past a whole group in one step. Where **Group** is
+  greyed out, pointing at it says why. A row can sit in a group, but never reaches out of one. Groups
+  are saved and exported; paper and an exported file show the blocks without the frame.
+- **Split** cuts a block into smaller ones. Each is a block of its own: **Group** on one joins it and
+  the next. The first press cuts at the highest headings that divide the block, or, without any, at
+  every paragraph, list, table, formula, code block and picture. A heading stays with the part after it,
   unless those two are the whole block, and a block that is one list is cut into its items, which
   keep their numbers. Press **Split** again on a piece to cut that one finer. Nothing is cut in the
   middle of a formula, a table or a code block. The pieces of a block that was in a group stay in
@@ -230,7 +231,7 @@ captured message stays a bracket: the capture escapes its `]` (as `\]`), so pros
 | Export | What you get |
 | --- | --- |
 | This document (HTML) | One file for the active document, named after its title. |
-| This document (Markdown) | `<title>.md`: the title as a heading, then every block's source, pictures as `data:` pictures. |
+| This document (Markdown) | `<title>.md`: every block's source, pictures as `data:` pictures. |
 | This document (LaTeX) | `<title>.tex` for pdfLaTeX; with pictures, `<title>.zip` holding the `.tex` and `pictures/picture-N.png` (or `.jpg`) beside it, ready to compile or upload to Overleaf. |
 | Everything (HTML) | `chatgpt-clips-<YYYY-MM-DD>.html` with every document, and a table of contents when there is more than one. |
 | Everything (ZIP) | `chatgpt-clips-<YYYY-MM-DD>.zip`: `workspace.json`, `documents/NN-<title>.md`, `workspace.html`. |
@@ -239,7 +240,8 @@ captured message stays a bracket: the capture escapes its `]` (as `\]`), so pros
   network access. It runs no script: the workspace travels in an inert
   `<script type="application/json" id="chatgpt-clip-editor-data">` element, which is what makes it
   importable again. It follows the operating system's light or dark setting, and is always light on
-  paper. In a multi-document file each document starts on a new printed page.
+  paper. In a multi-document file a line divides the documents, and each starts on a new printed
+  page.
 - **Import** accepts `.html` / `.htm` (it reads that embedded JSON) and `.zip` (it reads
   `workspace.json`); the type is decided by the content, not the file name. Import never
   overwrites: the incoming documents are appended after yours, and an id already in use gets a

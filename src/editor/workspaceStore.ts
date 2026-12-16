@@ -15,7 +15,7 @@
  * `blockUnits` and `blockRows`): a block in a row moves only along it, a block in a group moves only
  * inside it, past whole rows, and a block in neither moves past whole groups and rows; a block
  * inserted or put back between two blocks of one group joins that group; and the pieces a block is
- * split into are one group, or stay in the group the block was in.
+ * split into stand where the block stood, in its group or in none.
  */
 
 import { describeError } from '../errorText';
@@ -400,8 +400,9 @@ export class WorkspaceStore {
 
   /**
    * Replaces the block with one block per piece of its Markdown (see src/render/split.ts), each with the
-   * block's origin. The pieces join the block's group, or make a new one. Only a block on a line of its
-   * own can be split: a row has no place for a block below another.
+   * block's origin. The pieces are in the block's group; when it was in none they are in none, so that
+   * any of them can be grouped. Only a block on a line of its own can be split: a row has no place for
+   * a block below another.
    *
    * The first piece keeps the block's id, by which the clip inbox knows a clip it already delivered.
    */
@@ -413,12 +414,11 @@ export class WorkspaceStore {
     if (input.pieces.length < 2) throw new Error('this block has only one part, so there is nothing to split');
     const row = runAt(blockRows(doc.blocks), index);
     if (row.start !== row.end) throw new Error('a block that shares its line with another cannot be split');
-    const newGroupId = block.groupId === null ? this.config.makeId() : null;
     const blocks: Block[] = input.pieces.map((markdown, at) => ({
       id: at === 0 ? block.id : this.config.makeId(),
       markdown,
       origin: block.origin,
-      groupId: newGroupId === null ? block.groupId : newGroupId,
+      groupId: block.groupId,
       beside: false,
     }));
     doc.blocks.splice(index, 1, ...blocks);

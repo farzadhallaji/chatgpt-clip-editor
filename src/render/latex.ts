@@ -292,11 +292,10 @@ type Context = {
   topHeadingLevel: number;
 };
 
-/** The whole document as a `.tex` file: preamble, title and every block, rows as rows. */
+/** The whole document as a `.tex` file: preamble and every block, rows as rows. Its title is left out. */
 export function documentLatexDraft(doc: Doc): LatexDraft {
   const parsed = doc.blocks.map((block) => parseMarkdown(block.markdown));
   const context = newContext({ firstPictureNumber: 1, topHeadingLevel: topHeadingLevel(parsed) });
-  const title = escapeText(doc.title.trim(), context);
   const bodies = parsed.map((block) => blockParts(block, context));
   return {
     pictures: context.pictures,
@@ -305,15 +304,12 @@ export function documentLatexDraft(doc: Doc): LatexDraft {
         const blocks = bodies.slice(row.start, row.end + 1).map((parts) => finishParts(parts, naturalWidthsPx));
         return blocks.length === 1 ? blocks.join('') : minipageRow(blocks);
       });
-      const titled = title.length > 0;
       const lines = [
         '% Compile with pdfLaTeX.',
         `\\documentclass[${FONT_SIZE_OPTION}]{article}`,
         ...PREAMBLE,
-        ...(titled ? [`\\title{${title}}`, '\\author{}', '\\date{}'] : []),
         '',
         '\\begin{document}',
-        ...(titled ? ['\\maketitle', ''] : []),
         rows.filter((row) => row.length > 0).join('\n\n'),
         '',
         '\\end{document}',

@@ -324,6 +324,29 @@ function assistantClip(parts: { id: string; markdown: string; capturedAt: string
   };
 }
 
+/** What storage holds when the only document is called `title` and has no blocks. */
+function storedDocument(title: string): Record<string, unknown> {
+  const workspace: Workspace = {
+    format: WORKSPACE_FORMAT,
+    version: WORKSPACE_VERSION,
+    docs: [
+      {
+        id: 'doc-1',
+        title,
+        blocks: [],
+        createdAt: '2026-03-01T09:00:00.000Z',
+        updatedAt: '2026-03-01T09:00:00.000Z',
+      },
+    ],
+    activeDocId: 'doc-1',
+  };
+  return { [WORKSPACE_KEY]: workspace };
+}
+
+function docNames(): (string | null)[] {
+  return [...document.querySelectorAll('.ed-doc-name')].map((node) => node.textContent);
+}
+
 function appIsVisible(): boolean {
   return !element('ed-app', HTMLDivElement).hidden;
 }
@@ -340,17 +363,37 @@ afterEach(() => {
 });
 
 describe('first run', () => {
-  it('shows one empty document called Clips and stores it', async () => {
+  it('shows one empty document without a title and stores it', async () => {
     await boot({ lockAvailable: true, stored: {} });
     await vi.waitFor(() => expect(appIsVisible()).toBe(true));
 
-    expect(element('ed-doc-title', HTMLInputElement).value).toBe('Clips');
-    expect(document.querySelector('.cd-doc-title')?.textContent).toBe('Clips');
+    expect(element('ed-doc-title', HTMLInputElement).value).toBe('');
+    expect(docNames()).toEqual(['Untitled document']);
     expect(blocks()).toHaveLength(0);
     expect(document.querySelector('.ed-doc-hint')).not.toBeNull();
     const stored = parseWorkspace(harness.items[WORKSPACE_KEY]);
     expect(stored.docs).toHaveLength(1);
-    expect(stored.docs[0]?.title).toBe('Clips');
+    expect(stored.docs[0]?.title).toBe('');
+  });
+
+  it('keeps the title out of the document: the blocks are all there is in it', async () => {
+    await boot({
+      lockAvailable: true,
+      stored: {
+        ...storedDocument('Field notes'),
+        [`${CLIP_KEY_PREFIX}clip-1`]: assistantClip({ id: 'clip-1', markdown: 'one', capturedAt: '2026-03-01T10:00:00.000Z' }),
+      },
+    });
+    await vi.waitFor(() => expect(blocks()).toHaveLength(1));
+    const children = (): string[] => [...document.querySelectorAll('.ed-doc-area .cd-doc > *')].map((child) => child.className);
+
+    expect(children()).toEqual(blocks().map((block) => block.className));
+    const title = element('ed-doc-title', HTMLInputElement);
+    title.value = 'Renamed';
+    title.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(docNames()).toEqual(['Renamed']);
+    expect(children()).toEqual(blocks().map((block) => block.className));
+    expect(document.querySelector('.ed-doc-area')?.textContent).not.toContain('Renamed');
   });
 });
 
@@ -687,14 +730,13 @@ describe('splitting a block', () => {
     return [...document.querySelectorAll('.ed-group-label')].map((label) => String(label.textContent));
   }
 
-  it('splits a response beside Group into a group of its sections, then a section into its parts, and a list into its items', async () => {
+  it('splits a response beside Group into its sections, then a section into its parts, and a list into its items', async () => {
     await bootWithClip(RESPONSE);
     const tools = [...blockAt(0).querySelectorAll('.ed-tool')].map((tool) => tool.textContent);
     expect(tools.indexOf('Split')).toBe(tools.indexOf('Group') + 1);
 
     toolNamed(blockAt(0), 'Split').click();
     expect(texts()).toEqual(['Intro.', 'One First. a b', 'Two Second.']);
-    expect(groupLabels()).toEqual(['Group · 3 blocks']);
     expect(toastTexts()).toContain('Split into 3 blocks');
     expect(blocks().map((block) => String(block.querySelector('.ed-origin')?.textContent))).toEqual(
       Array.from({ length: 3 }, () => 'assistant · Reserve prices'),
@@ -704,11 +746,7 @@ describe('splitting a block', () => {
     expect(texts()).toEqual(['Intro.', 'One First.', 'a b', 'Two Second.']);
     toolNamed(blockAt(2), 'Split').click();
     expect(texts()).toEqual(['Intro.', 'One First.', 'a', 'b', 'Two Second.']);
-    expect(groupLabels()).toEqual(['Group · 5 blocks']);
-
-    document.querySelector<HTMLButtonElement>('.ed-group-tools button[title="Take these blocks out of the group"]')?.click();
     expect(groupLabels()).toEqual([]);
-    expect(texts()).toEqual(['Intro.', 'One First.', 'a', 'b', 'Two Second.']);
     await vi.waitFor(() => {
       expect(parseWorkspace(harness.items[WORKSPACE_KEY]).docs[0]?.blocks.map((block) => block.markdown)).toEqual([
         'Intro.',
@@ -718,6 +756,38 @@ describe('splitting a block', () => {
         '## Two\n\nSecond.',
       ]);
     });
+  });
+
+  it('lets the pieces be grouped right after the split, and says why Group is off where it is', async () => {
+    await bootWithClip(RESPONSE);
+    const NOTHING_BELOW = 'There is no block below to group with';
+    const group = (at: number): HTMLButtonElement => toolNamed(blockAt(at), 'Group');
+    expect([group(0).disabled, group(0).title]).toEqual([true, NOTHING_BELOW]);
+
+    toolNamed(blockAt(0), 'Split').click();
+    expect(blocks().map((_, at) => group(at).disabled)).toEqual([false, false, true]);
+    group(0).click();
+    expect(groupLabels()).toEqual(['Group · 2 blocks']);
+    expect([group(0).disabled, group(0).title]).toEqual([
+      true,
+      'Already in a group with the next block: press Ungroup first to group them another way',
+    ]);
+    group(1).click();
+    expect(groupLabels()).toEqual(['Group · 3 blocks']);
+
+    document.querySelector<HTMLButtonElement>('.ed-group-tools button[title="Take these blocks out of the group"]')?.click();
+    toolNamed(blockAt(1), 'Beside').click();
+    expect([group(0).disabled, group(0).title]).toEqual([true, 'Group this row from its last block']);
+    // At the end of the document no block of the row can be grouped, so none points to another.
+    toolNamed(blockAt(1), '↓').click();
+    expect(texts()).toEqual(['Two Second.', 'Intro.', 'One First. a b']);
+    expect([1, 2].map((at) => [group(at).disabled, group(at).title])).toEqual([
+      [true, NOTHING_BELOW],
+      [true, NOTHING_BELOW],
+    ]);
+    toolNamed(blockAt(1), '↑').click();
+    group(1).click();
+    expect(groupLabels()).toEqual(['Group · 3 blocks']);
   });
 
   it('undoes a split from its toast, which is gone once something else was changed', async () => {
@@ -837,8 +907,8 @@ describe('undo and redo', () => {
     expect(redoButton().disabled).toBe(true);
 
     expect(press(document.body, CTRL_Z)).toBe(true);
-    expect(title.value).toBe('Clips');
-    expect(document.querySelector('.cd-doc-title')?.textContent).toBe('Clips');
+    expect(title.value).toBe('');
+    expect(docNames()).toEqual(['Untitled document']);
     expect(document.querySelectorAll('.ed-group')).toHaveLength(1);
     undoButton().click();
     expect(document.querySelectorAll('.ed-group')).toHaveLength(0);
@@ -929,7 +999,7 @@ describe('undo and redo', () => {
 
   it('goes to the document a step was done in, and brings a deleted document back', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
-    await bootWithClips(['one'], {});
+    await bootWithClips(['one'], storedDocument('Clips'));
     toolNamed(blockAt(0), 'Delete').click();
     element('ed-new-doc', HTMLButtonElement).click();
     expect(document.querySelectorAll('.ed-doc-row')).toHaveLength(2);
@@ -978,7 +1048,7 @@ describe('undo and redo', () => {
   });
 
   it('puts the caret of the title field where an undo or a redo changed the title', async () => {
-    await bootWithClips([], {});
+    await bootWithClips([], storedDocument('Clips'));
     const title = element('ed-doc-title', HTMLInputElement);
     title.focus();
     title.value = 'My Clips';
@@ -1180,7 +1250,7 @@ describe('blocks side by side', () => {
       }
       return textOf(child);
     };
-    return [...article.children].filter((child) => !child.classList.contains('cd-doc-title')).map(describe);
+    return [...article.children].map(describe);
   }
 
   function storedBeside(): boolean[] {
@@ -2090,6 +2160,7 @@ describe('export, import and print', () => {
     await boot({
       lockAvailable: true,
       stored: {
+        ...storedDocument('Clips'),
         [`${CLIP_KEY_PREFIX}clip-4`]: assistantClip({ id: 'clip-4', markdown: 'first $x$', capturedAt: '2026-03-01T10:00:00.000Z' }),
         [`${CLIP_KEY_PREFIX}clip-5`]: assistantClip({ id: 'clip-5', markdown: 'second', capturedAt: '2026-03-01T10:00:01.000Z' }),
       },
@@ -2101,7 +2172,7 @@ describe('export, import and print', () => {
     await vi.waitFor(() => expect(harness.downloads).toHaveLength(1));
 
     expect(harness.downloads[0]?.fileName).toBe('Clips.md');
-    expect(await harness.downloads[0]?.blob.text()).toBe('# Clips\n\nfirst $x$\n\nsecond\n');
+    expect(await harness.downloads[0]?.blob.text()).toBe('first $x$\n\nsecond\n');
     expect(element('ed-export-menu', HTMLDivElement).hidden).toBe(true);
   });
 
@@ -2109,6 +2180,7 @@ describe('export, import and print', () => {
     await boot({
       lockAvailable: true,
       stored: {
+        ...storedDocument('Clips'),
         [`${CLIP_KEY_PREFIX}clip-4`]: assistantClip({ id: 'clip-4', markdown: 'Let $x$ be ✨', capturedAt: '2026-03-01T10:00:00.000Z' }),
       },
     });
@@ -2120,8 +2192,8 @@ describe('export, import and print', () => {
 
     expect(harness.downloads[0]?.fileName).toBe('Clips.tex');
     const latex = await harness.downloads[0]?.blob.text();
-    expect(latex).toContain('\\title{Clips}');
-    expect(latex).toContain('\\maketitle\n\nLet $x$ be [U+2728]\n\n\\end{document}\n');
+    expect(latex).toContain('\\begin{document}\nLet $x$ be [U+2728]\n\n\\end{document}\n');
+    expect(latex).not.toContain('Clips');
     expect(toastTexts()).toContain('pdfLaTeX cannot typeset ✨ (U+2728), so the LaTeX writes it as its code, like [U+2728]');
   });
 
@@ -2129,6 +2201,7 @@ describe('export, import and print', () => {
     await boot({
       lockAvailable: true,
       stored: {
+        ...storedDocument('Clips'),
         [`${CLIP_KEY_PREFIX}clip-4`]: assistantClip({
           id: 'clip-4',
           markdown: 'exported answer',
@@ -2168,18 +2241,48 @@ describe('export, import and print', () => {
     expect(await harness.downloads[1]?.blob.text()).toContain('<body data-doc-width="extra-wide">');
   });
 
-  it('asks for a title before exporting an untitled document', async () => {
+  it('names the files of a document without a title “Untitled document”, as the sidebar does', async () => {
+    await boot({
+      lockAvailable: true,
+      stored: {
+        [`${CLIP_KEY_PREFIX}clip-1`]: assistantClip({ id: 'clip-1', markdown: 'one', capturedAt: '2026-03-01T10:00:00.000Z' }),
+      },
+    });
+    await vi.waitFor(() => expect(blocks()).toHaveLength(1));
+    expect(docNames()).toEqual(['Untitled document']);
+
+    for (const button of ['ed-export-doc-html', 'ed-export-doc-markdown', 'ed-export-doc-latex']) {
+      element('ed-export', HTMLButtonElement).click();
+      element(button, HTMLButtonElement).click();
+    }
+    await vi.waitFor(() => expect(harness.downloads).toHaveLength(3));
+    expect(harness.downloads.map((download) => download.fileName).sort()).toEqual([
+      'Untitled document.html',
+      'Untitled document.md',
+      'Untitled document.tex',
+    ]);
+    const markdown = harness.downloads.find((download) => download.fileName.endsWith('.md'));
+    expect(await markdown?.blob.text()).toBe('one\n');
+    // The name is for the files alone: imported again, the document still has no title.
+    const html = await harness.downloads.find((download) => download.fileName.endsWith('.html'))?.blob.text();
+    expect(html).toContain('<title>Untitled document</title>');
+    const data = new DOMParser().parseFromString(String(html), 'text/html').getElementById('chatgpt-clip-editor-data');
+    expect(parseWorkspace(JSON.parse(String(data?.textContent))).docs.map((doc) => doc.title)).toEqual(['']);
+    expect(toastTexts()).toEqual(['Added 1 clip from ChatGPT']);
+  });
+
+  it('refuses to export under a title no file name can hold, and says so', async () => {
     await boot({ lockAvailable: true, stored: {} });
     await vi.waitFor(() => expect(appIsVisible()).toBe(true));
 
     const title = element('ed-doc-title', HTMLInputElement);
-    title.value = '';
+    title.value = '???';
     title.dispatchEvent(new Event('input', { bubbles: true }));
 
     element('ed-export', HTMLButtonElement).click();
     element('ed-export-doc-html', HTMLButtonElement).click();
 
-    expect(toastTexts()).toContain('Give the document a title first');
+    expect(toastTexts()).toContain('This title cannot name a file: put a letter or a digit in it first');
     expect(harness.downloads).toHaveLength(0);
   });
 
@@ -2248,16 +2351,13 @@ describe('export, import and print', () => {
     input.dispatchEvent(new Event('change', { bubbles: true }));
     await vi.waitFor(() => expect(toastTexts()).toContain('Imported 1 document'));
 
-    expect([...document.querySelectorAll('.ed-doc-name')].map((node) => node.textContent)).toEqual([
-      'Clips',
-      'From a file',
-    ]);
+    expect(docNames()).toEqual(['Untitled document', 'From a file']);
     const stored = parseWorkspace(harness.items[WORKSPACE_KEY]);
-    expect(stored.docs.map((doc) => doc.title)).toEqual(['Clips', 'From a file']);
+    expect(stored.docs.map((doc) => doc.title)).toEqual(['', 'From a file']);
   });
 
-  it('prints with the document title and puts the page title back', async () => {
-    await boot({ lockAvailable: true, stored: {} });
+  it('prints with the document title as the page title, which names the PDF, and puts the page title back', async () => {
+    await boot({ lockAvailable: true, stored: storedDocument('Clips') });
     await vi.waitFor(() => expect(appIsVisible()).toBe(true));
     const pageTitle = document.title;
 
@@ -2267,6 +2367,11 @@ describe('export, import and print', () => {
     expect(document.title).toBe('Clips');
     window.dispatchEvent(new Event('afterprint'));
     expect(document.title).toBe(pageTitle);
+
+    element('ed-new-doc', HTMLButtonElement).click();
+    element('ed-print', HTMLButtonElement).click();
+    expect(document.title).toBe('Untitled document');
+    window.dispatchEvent(new Event('afterprint'));
   });
 });
 
@@ -2289,21 +2394,7 @@ describe('a workspace that cannot be read', () => {
 
 describe('a second editor tab', () => {
   it('writes nothing and offers to focus the tab that holds the editor', async () => {
-    const workspace: Workspace = {
-      format: WORKSPACE_FORMAT,
-      version: WORKSPACE_VERSION,
-      docs: [
-        {
-          id: 'doc-1',
-          title: 'Clips',
-          blocks: [],
-          createdAt: '2026-03-01T09:00:00.000Z',
-          updatedAt: '2026-03-01T09:00:00.000Z',
-        },
-      ],
-      activeDocId: 'doc-1',
-    };
-    await boot({ lockAvailable: false, stored: { [WORKSPACE_KEY]: workspace } });
+    await boot({ lockAvailable: false, stored: storedDocument('Clips') });
     await vi.waitFor(() =>
       expect(element('ed-screen-heading', HTMLHeadingElement).textContent).toBe('The editor is already open'),
     );
