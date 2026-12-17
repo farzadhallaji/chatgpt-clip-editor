@@ -162,6 +162,42 @@ describe('math delimiters', () => {
     expect(textOf(html)).toContain('and so on');
   });
 
+  /**
+   * ChatGPT breaks a long formula at its `=`, leaving a line that is only `=` (or `-`) inside the
+   * block: the underline of a heading in Markdown. The block must stay one formula, and every block
+   * after it must still pair its own delimiters.
+   */
+  it('keeps a display block whose TeX has a line of only = or - as one formula', () => {
+    const html = renderMarkdown(
+      [
+        '$$',
+        'P=',
+        '\\operatorname{f}(Q)',
+        '=',
+        'x',
+        '$$',
+        '',
+        'Then',
+        '',
+        '\\[',
+        'y',
+        '-',
+        'z',
+        '\\]',
+        '',
+        '$$',
+        'w',
+        '$$',
+        '',
+        'After.',
+      ].join('\n'),
+    );
+    expect(texts(html)).toEqual(['P=\n\\operatorname{f}(Q)\n=\nx', 'y\n-\nz', 'w']);
+    expect(parse(html).querySelector('h1, h2')).toBeNull();
+    expect(parse(html).querySelector('.cd-math-error')).toBeNull();
+    expect(Array.from(parse(html).querySelectorAll('p'), (p) => p.textContent)).toEqual(['Then', 'After.']);
+  });
+
   it('keeps \\$ as a literal dollar instead of opening math', () => {
     const html = renderMarkdown('it costs \\$5 and \\$7');
     expect(mathItems(html)).toEqual([]);

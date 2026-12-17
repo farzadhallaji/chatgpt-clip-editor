@@ -404,7 +404,11 @@ function buildParser(): InstanceType<typeof MarkdownIt> {
   parser.block.ruler.before('html_block', TOKEN_SVG, svgBlock, {
     alt: ['paragraph', 'reference', 'blockquote', 'list'],
   });
-  parser.block.ruler.before('paragraph', 'cd_math_block', mathBlock, {
+  // First of all block rules: a formula broken at its `=` leaves a line of only `=` (or `-`) in the
+  // block, which 'lheading' would take as a heading's underline, swallowing the opening delimiter and
+  // pairing every later one with the wrong partner. Of markdown-it's own block rules, only 'table'
+  // and 'lheading' could claim a line that starts with `$$` or `\[`.
+  parser.block.ruler.before('table', 'cd_math_block', mathBlock, {
     alt: ['paragraph', 'reference', 'blockquote', 'list'],
   });
 
