@@ -11,7 +11,6 @@ import {
   FIRST_RUN_SHORTCUTS,
   WORKSPACE_FORMAT,
   WORKSPACE_VERSION,
-  blockUnits,
   parseShortcuts,
   parseWorkspace,
 } from '../src/model';
@@ -228,13 +227,14 @@ describe('the undo history', () => {
         const blocks = store.docById(docId).blocks;
         const blockId = blocks.length === 0 ? 'none' : pick(blocks).id;
         const direction = pick(['up', 'down', 'left', 'right'] as const);
-        const groupId = blockUnits(blocks).map((unit) => unit.groupId).find((id) => id !== null);
+        const groupId = blocks.map((block) => block.groupId).find((id) => id !== null);
         const act = pick<() => unknown>([
           () => store.moveBlock({ docId, blockId, direction }),
           () => store.groupWithNext({ docId, blockId }),
           () => store.ungroup({ docId, groupId: String(groupId) }),
-          () => store.moveGroup({ docId, groupId: String(groupId), direction: pick(['up', 'down'] as const) }),
+          () => store.moveGroup({ docId, groupId: String(groupId), direction }),
           () => store.setBeside({ docId, blockId, beside: random() < 0.7 }),
+          () => store.setGroupBeside({ docId, groupId: String(groupId), beside: random() < 0.7 }),
           () => store.deleteBlock({ docId, blockId }),
           () => store.insertTextBlockAfter({ docId, afterBlockId: blockId, markdown: `n${String(at)}` }),
           () => store.appendTextBlock({ docId, markdown: `t${String(at)}` }),

@@ -729,8 +729,18 @@ label.ed-setting:hover {
   border-radius: 10px;
 }
 
+/* A group beside something is one column of a row: its frame stays inside the column, so the frames of
+   two groups side by side keep the row's gap between them. */
+.cd-row > .ed-group {
+  margin-left: 0;
+  margin-right: 0;
+}
+
+/* In a narrow column of a row the tools go below the label, and wrap there, rather than reach over
+   the group beside it. */
 .ed-group-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
@@ -747,7 +757,10 @@ label.ed-setting:hover {
 
 .ed-group-tools {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 0.15rem;
+  margin-left: auto;
 }
 
 /* A collapsed group keeps the first lines of its first block or row in view, faded like a

@@ -11,25 +11,26 @@
  * in any document, a whole import or a deleted document too — can be undone and redone. Switching
  * documents changes nothing and is no step; undoing a step shows the document it was done in.
  *
- * Every change also keeps each group one unbroken run of blocks and each row inside one group (see
- * `blockUnits` and `blockRows`): a block in a row moves only along it, a block in a group moves only
- * inside it, past whole rows, and a block in neither moves past whole groups and rows; a block
- * inserted or put back between two blocks of one group joins that group; and the pieces a block is
- * split into stand where the block stood, in its group or in none.
+ * Every change also keeps each group one unbroken run of blocks and each row of a group inside it
+ * (see `docRows`): a block of a group moves only inside it, along its row or past the group's rows; a
+ * block in no group, or a whole group, moves along the row of the document it stands in, or up and
+ * down with that whole row past whole rows; a block inserted or put back between two blocks of one
+ * group joins that group; and the pieces a block is split into stand where the block stood, in its
+ * group or in none. Where a whole group stands is the `beside` of its first block, so every change
+ * that puts another block first in a group gives that block the group's place.
  */
 
 import { describeError } from '../errorText';
-import type { Block, BlockRun, ChatgptOrigin, Clip, Doc, Workspace } from '../model';
+import type { Block, BlockRun, ChatgptOrigin, Clip, Doc, DocRow, Workspace } from '../model';
 import {
   WORKSPACE_FORMAT,
   WORKSPACE_VERSION,
   WorkspaceFormatError,
-  blockRows,
-  blockUnits,
-  groupRows,
+  docRows,
+  holdsGroupBesideSomething,
   parseClip,
   parseWorkspace,
-  runIndexAt,
+  positionOf,
 } from '../model';
 import { CLIP_KEY_PREFIX, WORKSPACE_KEY } from '../protocol';
 import type { HistoryLimits } from './history';
@@ -239,8 +240,9 @@ export class WorkspaceStore {
   }
 
   /**
-   * The new block goes below the block — below its whole row when it sits in one — and joins the
-   * block's group, if it has one.
+   * The new block goes below the block — below its whole row when it sits in one: inside its group a
+   * row of the group, in no group the whole row of the document — and joins the block's group, if it
+   * has one.
    */
   insertTextBlockAfter(input: { docId: string; afterBlockId: string; markdown: string }): string {
     const doc = this.draftOf(input.docId);
@@ -248,7 +250,8 @@ export class WorkspaceStore {
     const after = doc.blocks[index];
     if (after === undefined) throw new Error(`block "${input.afterBlockId}" vanished while inserting`);
     const block = this.manualBlock({ markdown: input.markdown, groupId: after.groupId });
-    doc.blocks.splice(runAt(blockRows(doc.blocks), index).end + 1, 0, block);
+    const at = positionOf(docRows(doc.blocks), index);
+    doc.blocks.splice((after.groupId === null ? at.row : at.itemRow).end + 1, 0, block);
     this.commitDoc({ doc, change: { label: 'adding a block', burst: null } });
     this.saveNow();
     this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds: [] });
@@ -286,84 +289,107 @@ export class WorkspaceStore {
   }
 
   /**
-   * Left and right swap the block with its neighbour in its row. Up and down move the block's whole
-   * row: inside a group past the row next to it, in no group past the whole unit next to it — a row
-   * or an entire group — so nothing ever lands inside a row or a group.
+   * A block of a group moves inside it: left and right swap it with its neighbour in its row of the
+   * group, up and down move that whole row past the group's row next to it. A block in no group moves
+   * like a whole group (see `moveGroup`): left and right past the item next to it in its row of the
+   * document, up and down with that whole row past the row next to it, so nothing ever lands inside a
+   * row or a group.
    */
   moveBlock(input: { docId: string; blockId: string; direction: 'up' | 'down' | 'left' | 'right' }): void {
     const doc = this.draftOf(input.docId);
     const index = this.blockIndex(doc, input.blockId);
     const block = doc.blocks[index];
     if (block === undefined) throw new Error(`block "${input.blockId}" vanished while moving`);
-    const row = runAt(blockRows(doc.blocks), index);
-    if (input.direction === 'left' || input.direction === 'right') {
-      const target = input.direction === 'left' ? index - 1 : index + 1;
-      const neighbour = doc.blocks[target];
-      if (neighbour === undefined || target < row.start || target > row.end) {
-        throw new Error(`block "${input.blockId}" cannot move ${input.direction} out of its row`);
-      }
-      doc.blocks[target] = block;
-      doc.blocks[index] = neighbour;
-      // `beside` belongs to the place in the row: the first block starts it, the others continue it.
-      for (let at = row.start; at <= row.end; at++) {
-        const member = doc.blocks[at];
-        if (member !== undefined) member.beside = at !== row.start;
-      }
-    } else if (block.groupId === null) {
-      const units = blockUnits(doc.blocks);
-      moveRun({ doc, runs: units, runIndex: runIndexAt(units, index), direction: input.direction });
+    const rows = docRows(doc.blocks);
+    const at = positionOf(rows, index);
+    if (block.groupId === null) {
+      moveItemOrRow({ doc, rows, rowIndex: at.rowIndex, itemIndex: at.itemIndex, direction: input.direction });
     } else {
-      const rows = groupRows(doc.blocks, block.groupId);
-      const runIndex = runIndexAt(rows, index);
-      if (rows[input.direction === 'up' ? runIndex - 1 : runIndex + 1] === undefined) {
-        throw new Error(`block "${input.blockId}" cannot move ${input.direction} out of its group`);
+      // The first block of the group says where the whole group stands; that stays with the group.
+      const groupStart = doc.blocks[at.item.start];
+      if (groupStart === undefined) throw new Error(`group "${block.groupId}" vanished while moving`);
+      const groupBeside = groupStart.beside;
+      if (input.direction === 'left' || input.direction === 'right') {
+        const row = at.itemRow;
+        const target = input.direction === 'left' ? index - 1 : index + 1;
+        const neighbour = doc.blocks[target];
+        if (neighbour === undefined || target < row.start || target > row.end) {
+          throw new Error(`block "${input.blockId}" cannot move ${input.direction} out of its row`);
+        }
+        doc.blocks[target] = block;
+        doc.blocks[index] = neighbour;
+        // `beside` belongs to the place in the row: the first block starts it, the others continue it.
+        for (let place = row.start; place <= row.end; place++) {
+          const member = doc.blocks[place];
+          if (member !== undefined) member.beside = place !== row.start;
+        }
+      } else {
+        if (at.item.rows[input.direction === 'up' ? at.itemRowIndex - 1 : at.itemRowIndex + 1] === undefined) {
+          throw new Error(`block "${input.blockId}" cannot move ${input.direction} out of its group`);
+        }
+        groupStart.beside = false;
+        moveRun({ doc, runs: at.item.rows, runIndex: at.itemRowIndex, direction: input.direction });
       }
-      moveRun({ doc, runs: rows, runIndex, direction: input.direction });
+      const newStart = doc.blocks[at.item.start];
+      if (newStart === undefined) throw new Error(`group "${block.groupId}" vanished while moving`);
+      newStart.beside = groupBeside;
     }
     this.commitDoc({ doc, change: { label: 'moving a block', burst: null } });
     this.saveNow();
     this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds: [] });
   }
 
-  /** Moves a whole group past the unit next to it: a row in no group, or another whole group. */
-  moveGroup(input: { docId: string; groupId: string; direction: 'up' | 'down' }): void {
+  /**
+   * Moves a whole group: left and right past the item next to it in its row of the document — a block
+   * in no group, or another whole group — up and down with that whole row past the row next to it.
+   */
+  moveGroup(input: { docId: string; groupId: string; direction: 'up' | 'down' | 'left' | 'right' }): void {
     const doc = this.draftOf(input.docId);
-    const units = blockUnits(doc.blocks);
-    const unitIndex = units.findIndex((unit) => unit.groupId === input.groupId);
-    if (unitIndex === -1) throw new Error(`document "${doc.id}" has no group "${input.groupId}"`);
-    moveRun({ doc, runs: units, runIndex: unitIndex, direction: input.direction });
+    const start = doc.blocks.findIndex((block) => block.groupId === input.groupId);
+    if (start === -1) throw new Error(`document "${doc.id}" has no group "${input.groupId}"`);
+    const rows = docRows(doc.blocks);
+    const at = positionOf(rows, start);
+    moveItemOrRow({ doc, rows, rowIndex: at.rowIndex, itemIndex: at.itemIndex, direction: input.direction });
     this.commitDoc({ doc, change: { label: 'moving a group', burst: null } });
     this.saveNow();
     this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds: [] });
   }
 
   /**
-   * Puts the block and the unit below it in one group: the units that hold them — each a row in no
-   * group or a whole group — become a single group. Only the last block of its unit can do this; it
+   * Puts the block and the row of the document below it in one group: the block's own group, or its
+   * row of blocks in no group, and the row below — another such row, or a group on a line of its own
+   * — become a single group. Only the last block of its group, or of its row, can do this, and a row
+   * that holds a group beside something else cannot be grouped: a group cannot go inside a group. It
    * keeps the id of the block's own group, else that of the group below, else a new one.
    */
   groupWithNext(input: { docId: string; blockId: string }): void {
     const doc = this.draftOf(input.docId);
     const index = this.blockIndex(doc, input.blockId);
-    const units = blockUnits(doc.blocks);
-    const upperIndex = runIndexAt(units, index);
-    const upper = units[upperIndex];
-    const lower = units[upperIndex + 1];
-    if (upper === undefined) throw new Error(`block "${input.blockId}" vanished while grouping`);
-    if (index !== upper.end) {
-      throw new Error(
-        upper.groupId === null
-          ? `block "${input.blockId}" sits in a row with the block after it: group from the row's last block`
-          : `block "${input.blockId}" is already in one group with the block below it`,
-      );
+    const rows = docRows(doc.blocks);
+    const at = positionOf(rows, index);
+    if (at.item.groupId !== null && index !== at.item.end) {
+      throw new Error(`block "${input.blockId}" is already in one group with the block below it`);
     }
+    const upper = at.row;
+    const lower = rows[at.rowIndex + 1];
     if (lower === undefined) throw new Error('the last block has no block below it to group with');
+    if (holdsGroupBesideSomething(upper)) {
+      throw new Error('a row that holds a group beside something else cannot be grouped: a group cannot go inside a group');
+    }
+    if (index !== upper.end) {
+      throw new Error(`block "${input.blockId}" sits in a row with the block after it: group from the row's last block`);
+    }
+    if (holdsGroupBesideSomething(lower)) {
+      throw new Error('the row below holds a group beside something else: a group cannot go inside a group');
+    }
+    const upperGroup = loneGroupOf(upper);
+    const lowerGroup = loneGroupOf(lower);
     let groupId: string;
-    if (upper.groupId !== null) groupId = upper.groupId;
-    else if (lower.groupId !== null) groupId = lower.groupId;
+    if (upperGroup !== null) groupId = upperGroup;
+    else if (lowerGroup !== null) groupId = lowerGroup;
     else groupId = this.config.makeId();
-    for (let at = upper.start; at <= lower.end; at++) {
-      const member = doc.blocks[at];
+    for (let place = upper.start; place <= lower.end; place++) {
+      const member = doc.blocks[place];
       if (member !== undefined) member.groupId = groupId;
     }
     this.commitDoc({ doc, change: { label: 'grouping', burst: null } });
@@ -371,12 +397,25 @@ export class WorkspaceStore {
     this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds: [] });
   }
 
-  /** Takes every block of the group out of it; the blocks stay where they are. */
+  /**
+   * Takes every block of the group out of it; the blocks stay where they are, in the rows they had in
+   * the group. A group that stood beside something leaves that row, as its blocks cannot stand there
+   * as one column any more: they go on lines of their own, and what stood after the group starts a row
+   * of its own below them.
+   */
   ungroup(input: { docId: string; groupId: string }): void {
     const doc = this.draftOf(input.docId);
-    const members = doc.blocks.filter((block) => block.groupId === input.groupId);
-    if (members.length === 0) throw new Error(`document "${doc.id}" has no group "${input.groupId}"`);
-    for (const member of members) member.groupId = null;
+    const start = doc.blocks.findIndex((block) => block.groupId === input.groupId);
+    if (start === -1) throw new Error(`document "${doc.id}" has no group "${input.groupId}"`);
+    const at = positionOf(docRows(doc.blocks), start);
+    if (at.row.items.length > 1) {
+      for (const item of [at.item, at.row.items[at.itemIndex + 1]]) {
+        if (item === undefined) continue;
+        const first = doc.blocks[item.start];
+        if (first !== undefined) first.beside = false;
+      }
+    }
+    for (const member of doc.blocks) if (member.groupId === input.groupId) member.groupId = null;
     this.commitDoc({ doc, change: { label: 'ungrouping', burst: null } });
     this.saveNow();
     this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds: [] });
@@ -384,15 +423,22 @@ export class WorkspaceStore {
 
   /**
    * Removes the block. When it was the first of a row, the block after it starts what is left of the
-   * row, rather than joining the block before the deleted one.
+   * row, rather than joining the block before the deleted one. When it was the first block of a group
+   * that keeps others, the next one takes the group's place; and what stood beside a group still does
+   * when the group's last block goes.
    */
   deleteBlock(input: { docId: string; blockId: string }): void {
     const doc = this.draftOf(input.docId);
     const index = this.blockIndex(doc, input.blockId);
+    const item = positionOf(docRows(doc.blocks), index).item;
     const removed = doc.blocks.splice(index, 1)[0];
     if (removed === undefined) throw new Error(`block "${input.blockId}" vanished while deleting`);
     const follower = doc.blocks[index];
-    if (!removed.beside && follower !== undefined) follower.beside = false;
+    const groupStays = item.groupId !== null && item.start !== item.end;
+    if (follower !== undefined) {
+      if (groupStays && index === item.start) follower.beside = removed.beside;
+      else if (!(groupStays && index === item.end) && !removed.beside) follower.beside = false;
+    }
     this.commitDoc({ doc, change: { label: 'deleting a block', burst: null } });
     this.saveNow();
     this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds: [] });
@@ -404,7 +450,8 @@ export class WorkspaceStore {
    * any of them can be grouped. Only a block on a line of its own can be split: a row has no place for
    * a block below another.
    *
-   * The first piece keeps the block's id, by which the clip inbox knows a clip it already delivered.
+   * The first piece keeps the block's id, by which the clip inbox knows a clip it already delivered,
+   * and its `beside`, by which the first block of a group says where the whole group stands.
    */
   splitBlock(input: { docId: string; blockId: string; pieces: string[] }): void {
     const doc = this.draftOf(input.docId);
@@ -412,14 +459,15 @@ export class WorkspaceStore {
     const block = doc.blocks[index];
     if (block === undefined) throw new Error(`block "${input.blockId}" vanished while splitting`);
     if (input.pieces.length < 2) throw new Error('this block has only one part, so there is nothing to split');
-    const row = runAt(blockRows(doc.blocks), index);
-    if (row.start !== row.end) throw new Error('a block that shares its line with another cannot be split');
-    const blocks: Block[] = input.pieces.map((markdown, at) => ({
-      id: at === 0 ? block.id : this.config.makeId(),
+    const at = positionOf(docRows(doc.blocks), index);
+    const alone = block.groupId === null ? at.row.items.length === 1 : at.itemRow.start === at.itemRow.end;
+    if (!alone) throw new Error('a block that shares its line with another cannot be split');
+    const blocks: Block[] = input.pieces.map((markdown, place) => ({
+      id: place === 0 ? block.id : this.config.makeId(),
       markdown,
       origin: block.origin,
       groupId: block.groupId,
-      beside: false,
+      beside: place === 0 && block.beside,
     }));
     doc.blocks.splice(index, 1, ...blocks);
     this.commitDoc({ doc, change: { label: 'splitting a block', burst: null } });
@@ -428,24 +476,42 @@ export class WorkspaceStore {
   }
 
   /**
-   * Puts the block beside the block before it, in that block's row, or back below it at the start of
-   * a row of its own; the blocks after it in its row stay beside it.
+   * Puts the block beside what is before it, in that row, or back below it at the start of a row of
+   * its own; what stands after it in its row stays beside it. A block of a group goes beside the
+   * group's block before it; a block in no group beside the block or the whole group before it. The
+   * first block of a group has no block of its group before it: the whole group goes beside instead
+   * (see `setGroupBeside`).
    */
   setBeside(input: { docId: string; blockId: string; beside: boolean }): void {
     const doc = this.draftOf(input.docId);
     const index = this.blockIndex(doc, input.blockId);
     const block = doc.blocks[index];
     if (block === undefined) throw new Error(`block "${input.blockId}" vanished while placing it`);
-    if (block.beside === input.beside) return;
-    if (input.beside) {
-      const before = doc.blocks[index - 1];
-      if (before === undefined) throw new Error('the first block has no block before it to sit beside');
-      if (before.groupId !== block.groupId) {
-        throw new Error('a block can only sit beside the block before it when both are in the same group');
-      }
+    if (block.groupId !== null && doc.blocks[index - 1]?.groupId !== block.groupId) {
+      throw new Error('the first block of a group starts its first row: put the whole group beside or below instead');
     }
+    if (block.beside === input.beside) return;
+    if (input.beside && index === 0) throw new Error('the first block has no block before it to sit beside');
     block.beside = input.beside;
     this.commitDoc({ doc, change: { label: input.beside ? 'putting a block beside another' : 'putting a block below another', burst: null } });
+    this.saveNow();
+    this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds: [] });
+  }
+
+  /**
+   * Puts the whole group beside what is before it — a block in no group, or another whole group — in
+   * that row, or back below it at the start of a row of its own; what stands after it in its row stays
+   * beside it.
+   */
+  setGroupBeside(input: { docId: string; groupId: string; beside: boolean }): void {
+    const doc = this.draftOf(input.docId);
+    const start = doc.blocks.findIndex((block) => block.groupId === input.groupId);
+    const first = doc.blocks[start];
+    if (first === undefined) throw new Error(`document "${doc.id}" has no group "${input.groupId}"`);
+    if (first.beside === input.beside) return;
+    if (input.beside && start === 0) throw new Error('the first group has nothing before it to sit beside');
+    first.beside = input.beside;
+    this.commitDoc({ doc, change: { label: input.beside ? 'putting a group beside another' : 'putting a group below another', burst: null } });
     this.saveNow();
     this.config.onChange({ kind: 'blocks', docId: doc.id, flashBlockIds: [] });
   }
@@ -677,15 +743,56 @@ function addingBlocks(count: number): string {
   return count === 1 ? 'adding a response' : `adding ${String(count)} responses`;
 }
 
-function runAt(runs: readonly BlockRun[], blockIndex: number): BlockRun {
-  const run = runs[runIndexAt(runs, blockIndex)];
-  if (run === undefined) throw new Error(`no run holds the block at ${String(blockIndex)}`);
-  return run;
+/**
+ * The group a row holds, or null for a row of blocks in no group; only for a row that does not hold a
+ * group beside something else (see `holdsGroupBesideSomething`), where a group is the row's one item.
+ */
+function loneGroupOf(row: DocRow): string | null {
+  const first = row.items[0];
+  if (first === undefined) throw new Error(`the row at ${String(row.start)} holds nothing`);
+  return first.groupId;
+}
+
+/**
+ * Moves one item of a row of the document — a block in no group or a whole group — left or right past
+ * the item next to it in that row, or its whole row up or down past the row next to it.
+ */
+function moveItemOrRow(input: {
+  doc: Doc;
+  rows: readonly DocRow[];
+  rowIndex: number;
+  itemIndex: number;
+  direction: 'up' | 'down' | 'left' | 'right';
+}): void {
+  const { doc, rows, rowIndex, itemIndex, direction } = input;
+  if (direction === 'up' || direction === 'down') {
+    moveRun({ doc, runs: rows, runIndex: rowIndex, direction });
+    return;
+  }
+  const row = rows[rowIndex];
+  if (row === undefined) throw new Error(`document "${doc.id}" has no row ${String(rowIndex)}`);
+  const target = direction === 'left' ? itemIndex - 1 : itemIndex + 1;
+  const moving = row.items[itemIndex];
+  const other = row.items[target];
+  if (moving === undefined) throw new Error(`the row at ${String(row.start)} has no item ${String(itemIndex)}`);
+  if (other === undefined) throw new Error(`that cannot move ${direction} out of its row`);
+  const order = [...row.items];
+  order[itemIndex] = other;
+  order[target] = moving;
+  const blocks = order.flatMap((item) => doc.blocks.slice(item.start, item.end + 1));
+  doc.blocks.splice(row.start, row.end - row.start + 1, ...blocks);
+  // The first block of each item says where the item stands: the first item starts the row, the others continue it.
+  let place = row.start;
+  order.forEach((item, position) => {
+    const first = doc.blocks[place];
+    if (first !== undefined) first.beside = position > 0;
+    place += item.end - item.start + 1;
+  });
 }
 
 /**
  * Moves one run past the run next to it in `runs` — adjacent stretches of the document, such as its
- * units or the rows of one group — both kept whole.
+ * rows or the rows of one group — both kept whole.
  */
 function moveRun(input: { doc: Doc; runs: readonly BlockRun[]; runIndex: number; direction: 'up' | 'down' }): void {
   const unit = input.runs[input.runIndex];

@@ -6,7 +6,7 @@
  * widths and every other rule of ./markdown.ts mean the same here. The TeX of a formula is written as
  * it was typed; everything else is escaped. Headings keep their ranks, the highest rank present
  * becoming `\section*` (unnumbered, as headings show on screen). Blocks side by side become a row of
- * top-aligned minipages.
+ * top-aligned minipages; a whole group beside something is one of them, holding its own rows.
  *
  * Pictures. LaTeX includes a picture from a file, so the LaTeX names one per picture,
  * `pictures/picture-N.png` (or `.jpg`), N counting the pictures of the whole document, and a draft
@@ -25,8 +25,8 @@
  */
 
 import type { Token } from 'markdown-it';
-import type { Doc } from '../model';
-import { blockRows } from '../model';
+import type { BlockRun, Doc } from '../model';
+import { docRows } from '../model';
 import {
   TOKEN_MATH_DISPLAY,
   TOKEN_MATH_INLINE,
@@ -300,17 +300,18 @@ export function documentLatexDraft(doc: Doc): LatexDraft {
   return {
     pictures: context.pictures,
     finish: (naturalWidthsPx) => {
-      const rows = blockRows(doc.blocks).map((row) => {
-        const blocks = bodies.slice(row.start, row.end + 1).map((parts) => finishParts(parts, naturalWidthsPx));
-        return blocks.length === 1 ? blocks.join('') : minipageRow(blocks);
-      });
+      const blocksOf = (run: BlockRun): string[] =>
+        bodies.slice(run.start, run.end + 1).map((parts) => finishParts(parts, naturalWidthsPx));
+      const rows = docRows(doc.blocks).map((row) =>
+        latexRow(row.items.map((item) => nonEmpty(item.rows.map((itemRow) => latexRow(blocksOf(itemRow)))).join('\n\n'))),
+      );
       const lines = [
         '% Compile with pdfLaTeX.',
         `\\documentclass[${FONT_SIZE_OPTION}]{article}`,
         ...PREAMBLE,
         '',
         '\\begin{document}',
-        rows.filter((row) => row.length > 0).join('\n\n'),
+        nonEmpty(rows).join('\n\n'),
         '',
         '\\end{document}',
         '',
@@ -375,6 +376,16 @@ function topHeadingLevel(blocks: readonly ParsedMarkdown[]): number {
 
 function headingLevel(token: Token): number {
   return Number(token.tag.slice(1));
+}
+
+/** One column alone on its line as it is, or columns side by side as a row of minipages. */
+function latexRow(columns: readonly string[]): string {
+  return columns.length === 1 ? columns.join('') : minipageRow(columns);
+}
+
+/** The rows that hold something: an empty block's row would only add space. */
+function nonEmpty(rows: readonly string[]): string[] {
+  return rows.filter((row) => row.length > 0);
 }
 
 /**

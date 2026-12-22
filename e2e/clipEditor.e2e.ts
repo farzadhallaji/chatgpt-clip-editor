@@ -787,7 +787,7 @@ test('workspace: the open-tabs drawer, editing a block, and persistence across a
     const first = editor.locator(BLOCKS).nth(0);
     const second = editor.locator(BLOCKS).nth(1);
     const firstText = String(await first.locator('.cd-content').textContent());
-    await second.getByRole('button', { name: 'Put this block beside the one before it' }).click();
+    await second.getByRole('button', { name: 'Put this block beside the block or group before it' }).click();
     const row = editor.locator('#ed-doc-area .cd-row');
     await expect(row).toHaveCount(1);
     await expect(row.locator(':scope > .cd-block')).toHaveCount(2);
@@ -833,6 +833,65 @@ test('workspace: the open-tabs drawer, editing a block, and persistence across a
     await expect(row.locator(':scope > .cd-block').nth(0).locator('.cd-content')).toHaveText(firstText);
     await row.locator(':scope > .cd-block').nth(1).getByRole('button', { name: 'Put this block below the one before it, on a line of its own' }).click();
     await expect(row).toHaveCount(0);
+    await expect
+      .poll(async () => (await storedWorkspace(editor)).docs[0]?.blocks.map((stored) => [stored.beside, stored.groupId]))
+      .toEqual(Array.from({ length: 6 }, () => [false, null]));
+  });
+
+  await test.step('f6b) two whole groups side by side share a row, their frames apart, on screen and on paper', async () => {
+    await editor.locator(BLOCKS).nth(0).getByRole('button', { name: 'Group with the block below' }).click();
+    await editor.locator(BLOCKS).nth(2).getByRole('button', { name: 'Group with the block below' }).click();
+    const groups = editor.locator('#ed-doc-area > .cd-doc > .ed-group');
+    await expect(groups).toHaveCount(2);
+    await groups.nth(1).getByRole('button', { name: 'Put this group beside the block or group before it' }).click();
+    const row = editor.locator('#ed-doc-area > .cd-doc > .cd-row');
+    await expect(row.locator(':scope > .ed-group')).toHaveCount(2);
+
+    const sideBySide = async (): Promise<{ sameTop: boolean; apart: boolean; equalWidths: boolean }> => {
+      const [a, b] = await row.locator(':scope > .ed-group').evaluateAll((nodes) =>
+        nodes.map((node) => {
+          const box = node.getBoundingClientRect();
+          return { top: box.top, left: box.left, width: box.width };
+        }),
+      );
+      if (a === undefined || b === undefined) throw new Error('the row lost a group');
+      // The row's gap is 1.5rem: the frames keep most of it between them.
+      return { sameTop: Math.abs(a.top - b.top) < 1, apart: b.left - (a.left + a.width) > 16, equalWidths: Math.abs(a.width - b.width) < 1 };
+    };
+    expect(await sideBySide()).toEqual({ sameTop: true, apart: true, equalWidths: true });
+
+    // With a block beside them too, each column is narrower than a group's header on one line: its
+    // tools go below the label and stay inside the group's frame, off the column beside it.
+    const loose = editor.locator(BLOCKS).nth(4);
+    await loose.hover();
+    await loose.getByRole('button', { name: 'Put this block beside the block or group before it' }).click();
+    await expect(row.locator(':scope > .cd-block')).toHaveCount(1);
+    const toolsInsideFrames = await row.locator(':scope > .ed-group').evaluateAll((nodes) =>
+      nodes.map((node) => {
+        const frame = node.getBoundingClientRect();
+        const tools = node.querySelector(':scope > .ed-group-head > .ed-group-tools');
+        if (tools === null) throw new Error('a group has no tools');
+        const box = tools.getBoundingClientRect();
+        return box.left >= frame.left && box.right <= frame.right;
+      }),
+    );
+    expect(toolsInsideFrames).toEqual([true, true]);
+    await row.evaluate((node) => {
+      node.scrollIntoView({ block: 'start' });
+    });
+    await editor.screenshot({ path: `${ARTIFACT_ROOT}/f6b-groups.png` });
+    await row.locator(':scope > .cd-block').getByRole('button', { name: 'Put this block below the one before it, on a line of its own' }).click();
+    await expect(row.locator(':scope > .cd-block')).toHaveCount(0);
+    await editor.emulateMedia({ media: 'print' });
+    expect(await sideBySide()).toEqual({ sameTop: true, apart: true, equalWidths: true });
+    await editor.emulateMedia({ media: 'screen' });
+
+    await row.locator(':scope > .ed-group').nth(1).getByRole('button', { name: 'Put this group below the one before it, on a line of its own' }).click();
+    await expect(row).toHaveCount(0);
+    for (let left = 2; left > 0; left--) {
+      await groups.first().getByRole('button', { name: 'Take these blocks out of the group' }).click();
+      await expect(groups).toHaveCount(left - 1);
+    }
     await expect
       .poll(async () => (await storedWorkspace(editor)).docs[0]?.blocks.map((stored) => [stored.beside, stored.groupId]))
       .toEqual(Array.from({ length: 6 }, () => [false, null]));
@@ -1124,7 +1183,7 @@ test('transfer: export, offline rendering, import and print', async () => {
     await dot.locator('textarea.ed-source').fill(besideMarkdown);
     await dot.getByRole('button', { name: 'Finish editing (Ctrl+Enter or Esc)' }).click();
     await dot.hover();
-    await dot.getByRole('button', { name: 'Put this block beside the one before it' }).click();
+    await dot.getByRole('button', { name: 'Put this block beside the block or group before it' }).click();
     await expect(editor.locator('#ed-doc-area .cd-row')).toHaveCount(1);
     await clipped.hover();
     await clipped.getByRole('button', { name: 'Copy this block' }).click();

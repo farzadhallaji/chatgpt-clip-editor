@@ -24,8 +24,8 @@ to PDF.
 - **Split a long answer** into smaller blocks with one press: by its headings first, then finer.
 - **Undo and redo everything**, many steps back, typing and block changes alike, with **Ctrl+Z** and
   **Ctrl+Y** or keys of your own.
-- **Lay out the document:** put blocks side by side in equal columns, group blocks into a framed
-  section that moves and collapses as one, and choose how wide the text runs.
+- **Lay out the document:** put blocks, or whole groups, side by side in equal columns, group blocks
+  into a framed section that moves and collapses as one, and choose how wide the text runs.
 - **Save it your way.** One HTML file that renders offline and can be imported again, a ZIP of
   everything, a Markdown file, LaTeX for pdfLaTeX (with its pictures as files), or **Print / PDF**.
 - **Copy a block** as Markdown or as LaTeX from its copy tool, to paste into notes or a paper of
@@ -173,17 +173,22 @@ open tabs** drawer offers a **Reload tab** button for it.
 - **▾** collapses a long block to its first few lines, fading out, so you can scroll past it; **▸**
   opens it again. Collapsing only changes how this editor tab shows the block: printing and every
   export still include the whole block, and reloading the editor opens every block again.
-- **Beside** puts a block next to the block before it, in a row of equal columns; more blocks can
-  join the row the same way, and **Below** puts one back on a line of its own. In a row, **←** /
-  **→** move a block along it and **↑** / **↓** move the whole row. Rows are saved, printed and
-  exported side by side.
+- **Beside** puts a block next to the block or the group before it, in a row of equal columns; more
+  blocks can join the row the same way, and **Below** puts one back on a line of its own. In a row,
+  **←** / **→** move a block along it and **↑** / **↓** move the whole row. Rows are saved, printed
+  and exported side by side.
 - **Group** joins a block and the one below it into a group: a framed section whose header has its
   own **▾** (collapse the group to its first block's first lines), **↑** / **↓** (move the whole
-  group past its neighbour) and **Ungroup**. **Group** on a group's last block takes in the block
-  below it, which merges two groups. Inside a group, **↑** / **↓** reorder its blocks and rows, and
-  **+** adds a block to it; a block outside moves past a whole group in one step. Where **Group** is
-  greyed out, pointing at it says why. A row can sit in a group, but never reaches out of one. Groups
-  are saved and exported; paper and an exported file show the blocks without the frame.
+  group past its neighbour), **Beside** / **Below** and **Ungroup**. **Beside** in the header puts the
+  whole group next to the block or group before it, as one column of a row, so two groups can stand
+  side by side; there **←** / **→** move the group along the row and **↑** / **↓** move the whole
+  row. **Group** on a group's last block takes in the block below it, which merges two groups. Inside
+  a group, **↑** / **↓** reorder its blocks and rows, **Beside** makes rows of its own blocks, and
+  **+** adds a block to it; a block outside moves past a whole group in one step. Groups do not go
+  inside groups, so a row that holds a group beside something is not grouped further. Where **Group**
+  is greyed out, pointing at it says why. **Ungroup** on a group beside something puts its blocks on
+  lines of their own, keeping its inner rows. Groups are saved and exported; paper and an exported
+  file show the blocks without the frame.
 - **Split** cuts a block into smaller ones. Each is a block of its own: **Group** on one joins it and
   the next. The first press cuts at the highest headings that divide the block, or, without any, at
   every paragraph, list, table, formula, code block and picture. A heading stays with the part after it,
@@ -259,7 +264,8 @@ The LaTeX export and **Copy as LaTeX** write what pdfLaTeX compiles as it is: an
   `gather`, `multline`, `flalign`, `alignat` or `equation` environment is written as it is.
 - Headings keep their ranks as unnumbered `\section*`, `\subsection*` and so on; lists, quotes, code
   (`alltt`), tables (`tabularx` + `booktabs`), links (`\href`), bold, italic and strikethrough
-  carry over. Blocks side by side become a row of top-aligned minipages.
+  carry over. Blocks side by side become a row of top-aligned minipages; a whole group beside
+  something is one of them, holding its own rows.
 - A picture becomes `\includegraphics` at the width it has in the editor: its `{width=NN%}`, or its
   natural size, at most the text width. PNG and JPEG pictures keep their bytes; an SVG drawing is
   drawn into a PNG three times finer than its size on screen, any other picture into a PNG of its
@@ -292,6 +298,7 @@ npm run e2e         # builds dist/, then drives it in Playwright's Chromium agai
 `npm run e2e` needs Playwright's Chromium (`npx playwright install chromium`). It covers capture
 from two ChatGPT DOM shapes, the open-tabs drawer, editing and reload, collapsing a long block
 (measured on screen and in print), a group (its frame, moving, collapsing, print without the frame),
+two groups side by side (their frames apart, on screen and on paper),
 splitting a response into its sections, parts and list items and undoing it, undo and redo of typing
 and block changes with keys changed in Settings, the collapsed sidebar,
 the caption switch on screen, on paper and across a reload, pictures pasted into a block, picked from

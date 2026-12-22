@@ -1236,12 +1236,18 @@ describe('blocks side by side', () => {
     return found;
   }
 
-  /** What the page draws: a block as its text, a row as `a+b`, a group as its header and children. */
+  /**
+   * What the page draws: a block as its text, a row of blocks as `a+b`, a row that holds a group as the
+   * list of its columns, a group as its header and children.
+   */
   function drawn(): unknown[] {
     const article = document.querySelector('.ed-doc-area .cd-doc');
     if (article === null) throw new Error('no document is drawn');
     const describe = (child: Element): unknown => {
-      if (child.classList.contains('cd-row')) return [...child.children].map(textOf).join('+');
+      if (child.classList.contains('cd-row')) {
+        const columns = [...child.children].map(describe);
+        return columns.every((column) => typeof column === 'string') ? columns.join('+') : columns;
+      }
       if (child.classList.contains('ed-group')) {
         return {
           head: String(child.querySelector('.ed-group-label')?.textContent),
@@ -1255,6 +1261,13 @@ describe('blocks side by side', () => {
 
   function storedBeside(): boolean[] {
     return (parseWorkspace(harness.items[WORKSPACE_KEY]).docs[0]?.blocks ?? []).map((block) => block.beside);
+  }
+
+  /** The header of the group that holds the block showing `text`, where the group's own tools are. */
+  function groupHeadHolding(text: string): HTMLElement {
+    const head = blockHolding(text).closest('.ed-group')?.querySelector<HTMLElement>(':scope > .ed-group-head');
+    if (head === null || head === undefined) throw new Error(`no group holds "${text}"`);
+    return head;
   }
 
   it('puts a block beside the one before it, moves it along the row, and back below', async () => {
@@ -1274,6 +1287,73 @@ describe('blocks side by side', () => {
 
     toolNamed(blockHolding('one'), 'Below').click();
     expect(drawn()).toEqual(['two', 'one', 'three']);
+  });
+
+  const BESIDE_FIRST_OF_GROUP = 'The first block of a group starts its first row: use Beside on the group to put the whole group beside';
+
+  it('puts a whole group beside the group before it from its header, moves it along the row, and back below', async () => {
+    await bootWithClips(['one', 'two', 'three', 'four', 'five']);
+    toolNamed(blockHolding('one'), 'Group').click();
+    toolNamed(blockHolding('three'), 'Group').click();
+    const pair = (first: string, second: string): unknown => ({ head: 'Group · 2 blocks', children: [first, second] });
+    expect(drawn()).toEqual([pair('one', 'two'), pair('three', 'four'), 'five']);
+    expect(toolNamed(groupHeadHolding('one'), 'Beside').disabled).toBe(true);
+    const firstOfGroup = toolNamed(blockHolding('three'), 'Beside');
+    expect(firstOfGroup.disabled).toBe(true);
+    expect(firstOfGroup.title).toBe(BESIDE_FIRST_OF_GROUP);
+    expect(() => toolNamed(groupHeadHolding('three'), '←')).toThrow('the block has no "←" tool');
+
+    toolNamed(groupHeadHolding('three'), 'Beside').click();
+    expect(drawn()).toEqual([[pair('one', 'two'), pair('three', 'four')], 'five']);
+    // The blocks keep their own tools inside the group: its first block still cannot leave its first
+    // row, the other sits on a line of its own in the group until put beside it.
+    const firstStill = toolNamed(blockHolding('three'), 'Beside');
+    expect([firstStill.disabled, firstStill.title]).toEqual([true, BESIDE_FIRST_OF_GROUP]);
+    expect(() => toolNamed(blockHolding('four'), '←')).toThrow('the block has no "←" tool');
+    const inner = toolNamed(blockHolding('four'), 'Beside');
+    expect([inner.disabled, inner.title]).toEqual([false, 'Put this block beside the one before it']);
+    inner.click();
+    expect(drawn()).toEqual([[pair('one', 'two'), { head: 'Group · 2 blocks', children: ['three+four'] }], 'five']);
+    expect(toolNamed(blockHolding('four'), '←').disabled).toBe(false);
+    toolNamed(blockHolding('four'), 'Below').click();
+    expect(toolNamed(groupHeadHolding('three'), '↑').title).toBe('Move this row up');
+    expect(toolNamed(groupHeadHolding('three'), '→').disabled).toBe(true);
+    const group = toolNamed(blockHolding('two'), 'Group');
+    expect(group.disabled).toBe(true);
+    expect(group.title).toBe(
+      'A group stands beside something in this row, and a group cannot go inside a group: put them on lines of their own first',
+    );
+    await vi.waitFor(() => expect(storedBeside()).toEqual([false, false, true, false, false]));
+
+    toolNamed(groupHeadHolding('three'), '←').click();
+    expect(drawn()).toEqual([[pair('three', 'four'), pair('one', 'two')], 'five']);
+    await vi.waitFor(() => expect(storedBeside()).toEqual([false, false, true, false, false]));
+
+    toolNamed(groupHeadHolding('one'), 'Below').click();
+    expect(drawn()).toEqual([pair('three', 'four'), pair('one', 'two'), 'five']);
+  });
+
+  it('puts a block in no group beside the whole group before it', async () => {
+    await bootWithClips(['one', 'two', 'three']);
+    toolNamed(blockHolding('one'), 'Group').click();
+    toolNamed(blockHolding('three'), 'Beside').click();
+    expect(drawn()).toEqual([[{ head: 'Group · 2 blocks', children: ['one', 'two'] }, 'three']]);
+    expect(toolNamed(blockHolding('three'), '←').disabled).toBe(false);
+    expect(toolNamed(blockHolding('three'), 'Split').disabled).toBe(true);
+  });
+
+  it('greys out Group above a row that holds a group beside something, and says why', async () => {
+    await bootWithClips(['zero', 'one', 'two', 'three']);
+    toolNamed(blockHolding('one'), 'Group').click();
+    const beside = toolNamed(blockHolding('three'), 'Beside');
+    expect(beside.title).toBe('Put this block beside the block or group before it');
+    beside.click();
+    expect(drawn()).toEqual(['zero', [{ head: 'Group · 2 blocks', children: ['one', 'two'] }, 'three']]);
+    const group = toolNamed(blockHolding('zero'), 'Group');
+    expect([group.disabled, group.title]).toEqual([
+      true,
+      'A group stands beside something in the row below, and a group cannot go inside a group',
+    ]);
   });
 
   it('moves a row up and down whole, and groups it from its last block', async () => {

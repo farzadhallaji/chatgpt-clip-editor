@@ -8,16 +8,18 @@
  */
 
 export const WORKSPACE_FORMAT = 'chatgpt-clip-editor/workspace';
-export const WORKSPACE_VERSION = 3;
+export const WORKSPACE_VERSION = 4;
 
 /**
- * The versions written before blocks could be grouped (1) and before they could sit side by side
- * (2). Such a workspace — the one an earlier version of the editor stored, or a file it exported —
- * is still read: a block without `groupId` is in no group, and a block without `beside` starts a
- * line of its own, as every block did then.
+ * The versions written before blocks could be grouped (1), before they could sit side by side (2)
+ * and before whole groups could (3). Such a workspace — the one an earlier version of the editor
+ * stored, or a file it exported — is still read: a block without `groupId` is in no group, and a
+ * block without `beside` starts a line of its own, as every block did then. Version 3 has the keys
+ * of this one, and every one of its rows means what it meant then.
  */
 const WORKSPACE_VERSION_BEFORE_GROUPS = 1;
 const WORKSPACE_VERSION_BEFORE_ROWS = 2;
+const WORKSPACE_VERSION_BEFORE_GROUP_ROWS = 3;
 
 export type ChatRole = 'assistant' | 'user';
 
@@ -45,13 +47,14 @@ export type BlockOrigin = ChatgptOrigin | ManualOrigin;
  * One editable unit of a document. `markdown` is Markdown with $…$ / $$…$$ math and ```svg fences.
  *
  * `groupId` names the group the block belongs to, or is null for a block in no group. A group is a
- * run of consecutive blocks of one document sharing one `groupId` (see `blockUnits`): the editor
- * frames it, and moves, collapses and ungroups it as one. Print and export show its blocks like any
- * others.
+ * run of consecutive blocks of one document sharing one `groupId` (see `docRows`): the editor frames
+ * it, and moves, collapses and ungroups it as one. Print and export show its blocks without a frame.
  *
- * `beside` puts the block to the right of the block before it, in one row of equal columns (see
- * `blockRows`), on screen, on paper and in an exported file. Only a block of the same group as the
- * block before it can sit beside it, so a row never reaches out of a group.
+ * `beside` puts something to the right of what is before it, in one row of equal columns (see
+ * `docRows`), on screen, on paper and in an exported file. On a block in no group it puts the block
+ * beside the block or the whole group before it; on the first block of a group it puts the whole group
+ * there; on any other block of a group it puts the block beside the group's block before it, so a row
+ * inside a group never reaches out of it.
  */
 export type Block = {
   id: string;
@@ -65,55 +68,85 @@ export type Block = {
 export type BlockRun = { start: number; end: number };
 
 /**
- * A stretch of a document's blocks that moves as one: a whole group, or outside groups a whole row
- * — one block alone, or blocks side by side.
+ * One column of a row of the document: a block in no group, or a whole group with its own rows. A block
+ * in no group is one row of one block.
  */
-type BlockUnit = { groupId: string | null; start: number; end: number };
+export type RowItem = { groupId: string | null; start: number; end: number; rows: BlockRun[] };
+
+/** A row of the document: one item on a line of its own, or items side by side. */
+export type DocRow = { start: number; end: number; items: RowItem[] };
 
 /**
- * The units of a list of blocks, in order. It assumes every group is one unbroken run and every row
- * stays inside one group, which parseWorkspace guarantees for stored data and the store keeps true
- * for every change.
+ * The rows of a list of blocks, in order, each with its items and every group with its own rows. A
+ * block with `beside` continues what is before it at its own level: the first block of an item (a
+ * block in no group, or the first block of a group) puts that item beside the item before it, and any
+ * other block of a group continues the row of the group's block before it. It assumes every group is
+ * one unbroken run, which parseWorkspace guarantees for stored data and the store keeps true for
+ * every change.
  */
-export function blockUnits(blocks: readonly Block[]): BlockUnit[] {
-  const units: BlockUnit[] = [];
+export function docRows(blocks: readonly Block[]): DocRow[] {
+  const rows: DocRow[] = [];
   blocks.forEach((block, index) => {
-    const last = units[units.length - 1];
-    const sameGroup = last !== undefined && block.groupId !== null && last.groupId === block.groupId;
-    const sameRow = last !== undefined && block.groupId === null && last.groupId === null && block.beside;
-    if (last !== undefined && (sameGroup || sameRow)) {
-      last.end = index;
+    const row = rows[rows.length - 1];
+    const item = row === undefined ? undefined : row.items[row.items.length - 1];
+    if (row !== undefined && item !== undefined && block.groupId !== null && item.groupId === block.groupId) {
+      item.end = index;
+      row.end = index;
+      const groupRow = item.rows[item.rows.length - 1];
+      if (block.beside && groupRow !== undefined) groupRow.end = index;
+      else item.rows.push({ start: index, end: index });
       return;
     }
-    units.push({ groupId: block.groupId, start: index, end: index });
+    const next: RowItem = { groupId: block.groupId, start: index, end: index, rows: [{ start: index, end: index }] };
+    if (row !== undefined && block.beside) {
+      row.items.push(next);
+      row.end = index;
+      return;
+    }
+    rows.push({ start: index, end: index, items: [next] });
   });
-  return units;
+  return rows;
 }
 
-/** The rows of one group, in order. */
-export function groupRows(blocks: readonly Block[], groupId: string): BlockRun[] {
-  return blockRows(blocks).filter((row) => blocks[row.start]?.groupId === groupId);
+/**
+ * True when a group stands in the row beside something else. Such a row cannot go into a group, as a
+ * group cannot go inside a group.
+ */
+export function holdsGroupBesideSomething(row: DocRow): boolean {
+  return row.items.length > 1 && row.items.some((item) => item.groupId !== null);
+}
+
+/**
+ * Where the block at `blockIndex` stands among `rows` (see `docRows`): its row of the document, its item
+ * in that row, and the row it is in inside that item — for a block in no group, the block alone.
+ */
+export type BlockPosition = {
+  rowIndex: number;
+  row: DocRow;
+  itemIndex: number;
+  item: RowItem;
+  itemRowIndex: number;
+  itemRow: BlockRun;
+};
+
+export function positionOf(rows: readonly DocRow[], blockIndex: number): BlockPosition {
+  const rowIndex = runIndexAt(rows, blockIndex);
+  const row = rows[rowIndex];
+  if (row === undefined) throw new Error(`no row holds the block at ${String(blockIndex)}`);
+  const itemIndex = runIndexAt(row.items, blockIndex);
+  const item = row.items[itemIndex];
+  if (item === undefined) throw new Error(`no item holds the block at ${String(blockIndex)}`);
+  const itemRowIndex = runIndexAt(item.rows, blockIndex);
+  const itemRow = item.rows[itemRowIndex];
+  if (itemRow === undefined) throw new Error(`no row of its item holds the block at ${String(blockIndex)}`);
+  return { rowIndex, row, itemIndex, item, itemRowIndex, itemRow };
 }
 
 /** The index, among `runs`, of the run that holds the block at `blockIndex`. */
-export function runIndexAt(runs: readonly BlockRun[], blockIndex: number): number {
+function runIndexAt(runs: readonly BlockRun[], blockIndex: number): number {
   const runIndex = runs.findIndex((run) => run.start <= blockIndex && blockIndex <= run.end);
   if (runIndex === -1) throw new Error(`no run holds the block at ${String(blockIndex)}`);
   return runIndex;
-}
-
-/** The rows of a list of blocks, in order: each block with `beside` continues the row before it. */
-export function blockRows(blocks: readonly Block[]): BlockRun[] {
-  const rows: BlockRun[] = [];
-  blocks.forEach((block, index) => {
-    const last = rows[rows.length - 1];
-    if (last !== undefined && block.beside) {
-      last.end = index;
-      return;
-    }
-    rows.push({ start: index, end: index });
-  });
-  return rows;
 }
 
 export type Doc = {
@@ -334,10 +367,15 @@ export function parseWorkspace(value: unknown): Workspace {
     throw new WorkspaceFormatError('$.format', `expected "${WORKSPACE_FORMAT}", got ${JSON.stringify(rec.format)}`);
   }
   const version = rec.version;
-  if (version !== WORKSPACE_VERSION && version !== WORKSPACE_VERSION_BEFORE_ROWS && version !== WORKSPACE_VERSION_BEFORE_GROUPS) {
+  if (
+    version !== WORKSPACE_VERSION &&
+    version !== WORKSPACE_VERSION_BEFORE_GROUP_ROWS &&
+    version !== WORKSPACE_VERSION_BEFORE_ROWS &&
+    version !== WORKSPACE_VERSION_BEFORE_GROUPS
+  ) {
     throw new WorkspaceFormatError(
       '$.version',
-      `expected ${WORKSPACE_VERSION} (or ${WORKSPACE_VERSION_BEFORE_ROWS}, from before blocks sat side by side, or ${WORKSPACE_VERSION_BEFORE_GROUPS}, from before groups), got ${JSON.stringify(version)}`,
+      `expected ${WORKSPACE_VERSION} (or ${WORKSPACE_VERSION_BEFORE_GROUP_ROWS}, from before groups sat side by side, ${WORKSPACE_VERSION_BEFORE_ROWS}, from before blocks did, or ${WORKSPACE_VERSION_BEFORE_GROUPS}, from before groups), got ${JSON.stringify(version)}`,
     );
   }
   const docs = expectArray(rec.docs, '$.docs').map((d, i) => parseDoc(d, `$.docs[${i}]`, version));
@@ -350,7 +388,7 @@ export function parseWorkspace(value: unknown): Workspace {
     if (docIds.has(doc.id)) throw new WorkspaceFormatError(`$.docs[${i}].id`, `duplicate document id "${doc.id}"`);
     docIds.add(doc.id);
     expectUnbrokenGroups(doc.blocks, `$.docs[${i}]`);
-    expectRowsInsideGroups(doc.blocks, `$.docs[${i}]`);
+    expectNothingBesideTheStart(doc.blocks, `$.docs[${i}]`);
     doc.blocks.forEach((block, j) => {
       if (blockIds.has(block.id)) {
         throw new WorkspaceFormatError(`$.docs[${i}].blocks[${j}].id`, `duplicate block id "${block.id}"`);
@@ -425,36 +463,24 @@ function parseGroupId(value: unknown, path: string): string | null {
   return value === null ? null : expectNonEmptyString(value, path);
 }
 
-/** A block can only sit beside a block before it, and only beside one of its own group. */
-function expectRowsInsideGroups(blocks: readonly Block[], path: string): void {
-  blocks.forEach((block, index) => {
-    if (!block.beside) return;
-    const before = blocks[index - 1];
-    if (before === undefined) {
-      throw new WorkspaceFormatError(`${path}.blocks[${index}].beside`, 'the first block has no block before it to sit beside');
-    }
-    if (before.groupId !== block.groupId) {
-      throw new WorkspaceFormatError(
-        `${path}.blocks[${index}].beside`,
-        'a block can only sit beside the block before it when both are in the same group',
-      );
-    }
-  });
+/** Every block may sit beside what is before it (see `docRows`), but the first has nothing there. */
+function expectNothingBesideTheStart(blocks: readonly Block[], path: string): void {
+  if (blocks[0]?.beside === true) {
+    throw new WorkspaceFormatError(`${path}.blocks[0].beside`, 'the first block has no block before it to sit beside');
+  }
 }
 
 /** Every group of one document has to be one unbroken run of blocks. */
 function expectUnbrokenGroups(blocks: readonly Block[], path: string): void {
   const seen = new Set<string>();
-  for (const unit of blockUnits(blocks)) {
-    if (unit.groupId === null) continue;
-    if (seen.has(unit.groupId)) {
-      throw new WorkspaceFormatError(
-        `${path}.blocks[${unit.start}].groupId`,
-        `group "${unit.groupId}" is split: its blocks have to follow one another`,
-      );
+  blocks.forEach((block, index) => {
+    const groupId = block.groupId;
+    if (groupId === null || blocks[index - 1]?.groupId === groupId) return;
+    if (seen.has(groupId)) {
+      throw new WorkspaceFormatError(`${path}.blocks[${index}].groupId`, `group "${groupId}" is split: its blocks have to follow one another`);
     }
-    seen.add(unit.groupId);
-  }
+    seen.add(groupId);
+  });
 }
 
 function parseOrigin(value: unknown, path: string): BlockOrigin {

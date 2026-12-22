@@ -146,7 +146,8 @@
   margin: 0 0 1.25rem;
 }
 
-/* Blocks side by side: equal columns, each as tall as its own content. */
+/* Blocks side by side, or whole groups (`.cd-column` in an export): equal columns, each as tall as its
+   own content. */
 .cd-row {
   display: grid;
   grid-auto-flow: column;

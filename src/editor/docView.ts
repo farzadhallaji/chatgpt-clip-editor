@@ -7,9 +7,10 @@
  * view keeps itself is which blocks and groups are collapsed: that is how this tab shows the
  * document, not part of it, so it is neither saved nor exported, and print shows every block whole.
  *
- * A group (see `blockUnits`) is drawn as a framed section: a header with the group's own tools, then
- * its blocks. Print and export show the blocks without the frame. Blocks side by side (see
- * `blockRows`) are drawn in a `.cd-row` of equal columns, here, on paper and in an export alike.
+ * A group (see `docRows`) is drawn as a framed section: a header with the group's own tools, then its
+ * blocks and rows. Print and export show the blocks without the frame. Blocks side by side, and whole
+ * groups beside blocks or other groups, are drawn in a `.cd-row` of equal columns, here, on paper and
+ * in an export alike.
  *
  * A picture of a rendered block is resized with the corner handle of ./pictureHandle.ts, which
  * writes its width into the block's Markdown (see `withPictureWidth`).
@@ -29,8 +30,8 @@
  */
 
 import { describeError } from '../errorText';
-import type { Block, Doc } from '../model';
-import { blockRows, blockUnits, groupRows, runIndexAt } from '../model';
+import type { Block, BlockRun, Doc, DocRow, RowItem } from '../model';
+import { docRows, holdsGroupBesideSomething, positionOf } from '../model';
 import { blockLatexDraft, unsupportedCharactersNote } from '../render/latex';
 import { SHOWABLE_IMAGE_TYPES, renderMarkdown, withPictureWidth } from '../render/markdown';
 import { splitMarkdown } from '../render/split';
@@ -76,8 +77,10 @@ const COLLAPSE_GROUP_TOOL = { label: '▾', title: 'Collapse this group' };
 const EXPAND_GROUP_TOOL = { label: '▸', title: 'Expand this group' };
 
 /**
- * What a block's tools may do where it stands. Up and down move its whole row, inside its group or
- * past whole groups; left and right move it along a row of more than one block (`inRow`).
+ * What a block's tools may do where it stands. Up and down move its whole row: inside its group a row
+ * of the group, in no group a row of the document; left and right move it along a row of more than one
+ * block or group (`inRow`). `beside` is whether it stands beside the block before it — never for the
+ * first block of a group, whose `beside` places the whole group (see `GroupPlace`).
  */
 type BlockPlace = {
   canMoveUp: boolean;
@@ -85,20 +88,35 @@ type BlockPlace = {
   inRow: boolean;
   canMoveLeft: boolean;
   canMoveRight: boolean;
+  beside: boolean;
   canSitBeside: boolean;
+  firstOfGroup: boolean;
   grouping: Grouping;
 };
+/** What a group's own tools may do where it stands: they move and place it like a block in no group. */
+type GroupPlace = {
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  inRow: boolean;
+  canMoveLeft: boolean;
+  canMoveRight: boolean;
+  beside: boolean;
+  canSitBeside: boolean;
+};
 /** Whether a block can be grouped with the one below it, or what is in the way. */
-type Grouping = 'possible' | 'grouped-already' | 'not-last-in-row' | 'nothing-below';
+type Grouping = 'possible' | 'grouped-already' | 'group-in-row' | 'not-last-in-row' | 'nothing-below' | 'group-in-row-below';
 const GROUP_TOOL_TITLES: Record<Grouping, string> = {
   possible: 'Group with the block below',
   'grouped-already': 'Already in a group with the next block: press Ungroup first to group them another way',
+  'group-in-row': 'A group stands beside something in this row, and a group cannot go inside a group: put them on lines of their own first',
   'not-last-in-row': 'Group this row from its last block',
   'nothing-below': 'There is no block below to group with',
+  'group-in-row-below': 'A group stands beside something in the row below, and a group cannot go inside a group',
 };
+const BESIDE_TOOL_TITLE_FIRST_OF_GROUP = 'The first block of a group starts its first row: use Beside on the group to put the whole group beside';
 const COPY_TOOL_TITLE = 'Copy this block';
 const SPLIT_TOOL_TITLE = 'Split this block into smaller blocks';
-const SPLIT_TOOL_TITLE_IN_ROW = 'A block beside another cannot be split: put it on a line of its own first';
+const SPLIT_TOOL_TITLE_IN_ROW = 'A block that shares its line cannot be split: put it on a line of its own first';
 const SPLIT_TOOL_TITLE_ONE_PART = 'This block has only one part, so there is nothing to split';
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 
@@ -178,36 +196,38 @@ export class DocView {
     this.closeCopyMenu();
     const elements = new Map<string, HTMLElement>();
     const groups = new Map<string, HTMLElement>();
-    const rows = blockRows(doc.blocks);
-    // Rows never reach out of a unit: a unit is a whole group, or a row in no group.
-    const children = blockUnits(doc.blocks).map((unit) => {
-      const unitChildren = rows
-        .filter((row) => row.start >= unit.start && row.end <= unit.end)
-        .map((row) => {
-          const rowElements: HTMLElement[] = [];
-          for (let index = row.start; index <= row.end; index++) {
-            const block = doc.blocks[index];
-            if (block === undefined) throw new Error(`document "${doc.id}" has no block at ${String(index)}`);
-            const element = this.blockElementFor({ doc, block, index });
-            elements.set(block.id, element);
-            rowElements.push(element);
-          }
-          const single = rowElements.length === 1 ? rowElements[0] : undefined;
-          return single === undefined ? rowShell(rowElements) : single;
-        });
-      if (unit.groupId === null) return unitChildren;
-      const section = this.buildGroup({
-        doc,
-        groupId: unit.groupId,
-        children: unitChildren,
-        blockCount: unit.end - unit.start + 1,
-      });
-      groups.set(unit.groupId, section);
-      return [section];
-    });
+    const rows = docRows(doc.blocks);
+    const blocksOf = (run: BlockRun): HTMLElement[] => {
+      const rowElements: HTMLElement[] = [];
+      for (let index = run.start; index <= run.end; index++) {
+        const block = doc.blocks[index];
+        if (block === undefined) throw new Error(`document "${doc.id}" has no block at ${String(index)}`);
+        const element = this.blockElementFor({ doc, block, index });
+        elements.set(block.id, element);
+        rowElements.push(element);
+      }
+      return rowElements;
+    };
+    const children = rows.map((row, rowIndex) =>
+      rowOf(
+        row.items.map((item, itemIndex) => {
+          const itemRows = item.rows.map((itemRow) => rowOf(blocksOf(itemRow)));
+          if (item.groupId === null) return rowOf(itemRows);
+          const section = this.buildGroup({
+            doc,
+            groupId: item.groupId,
+            children: itemRows,
+            blockCount: item.end - item.start + 1,
+            place: groupPlace({ doc, rowCount: rows.length, row, rowIndex, item, itemIndex }),
+          });
+          groups.set(item.groupId, section);
+          return section;
+        }),
+      ),
+    );
     this.blockElements = elements;
     this.groupElements = groups;
-    this.article.replaceChildren(...children.flat());
+    this.article.replaceChildren(...children);
     if (doc.blocks.length === 0) this.article.append(this.emptyHint);
     this.flash(flashBlockIds);
     // After the flash, which expands a collapsed group: a source out of sight cannot take the focus.
@@ -333,8 +353,8 @@ export class DocView {
   private buildRenderedBlock(context: { doc: Doc; block: Block; index: number }): HTMLElement {
     const docId = context.doc.id;
     const blockId = context.block.id;
-    const beside = context.block.beside;
     const place = blockPlace(context.doc, context.index);
+    const beside = place.beside;
     const element = blockShell(blockId);
     const move = (direction: 'up' | 'down' | 'left' | 'right'): void => {
       this.finishEditing();
@@ -424,7 +444,13 @@ export class DocView {
       }),
       toolButton({
         label: beside ? 'Below' : 'Beside',
-        title: beside ? 'Put this block below the one before it, on a line of its own' : 'Put this block beside the one before it',
+        title: beside
+          ? 'Put this block below the one before it, on a line of its own'
+          : place.firstOfGroup
+            ? BESIDE_TOOL_TITLE_FIRST_OF_GROUP
+            : context.block.groupId === null
+              ? 'Put this block beside the block or group before it'
+              : 'Put this block beside the one before it',
         enabled: beside || place.canSitBeside,
         run: () => {
           this.finishEditing();
@@ -652,11 +678,16 @@ export class DocView {
    * The framed section of one group: a header naming how many blocks it holds, with the group's own
    * tools, then its blocks and rows.
    */
-  private buildGroup(context: { doc: Doc; groupId: string; children: HTMLElement[]; blockCount: number }): HTMLElement {
+  private buildGroup(context: { doc: Doc; groupId: string; children: HTMLElement[]; blockCount: number; place: GroupPlace }): HTMLElement {
     const docId = context.doc.id;
     const groupId = context.groupId;
-    const units = blockUnits(context.doc.blocks);
-    const unitIndex = units.findIndex((unit) => unit.groupId === groupId);
+    const place = context.place;
+    const move = (direction: 'up' | 'down' | 'left' | 'right'): void => {
+      this.finishEditing();
+      this.run(() => {
+        this.config.store.moveGroup({ docId, groupId, direction });
+      });
+    };
     const section = document.createElement('section');
     section.className = 'ed-group';
     section.dataset.groupId = groupId;
@@ -690,23 +721,52 @@ export class DocView {
       collapseTool,
       toolButton({
         label: '↑',
-        title: 'Move this group up',
-        enabled: unitIndex > 0,
+        title: place.inRow ? 'Move this row up' : 'Move this group up',
+        enabled: place.canMoveUp,
         run: () => {
-          this.finishEditing();
-          this.run(() => {
-            this.config.store.moveGroup({ docId, groupId, direction: 'up' });
-          });
+          move('up');
         },
       }),
       toolButton({
         label: '↓',
-        title: 'Move this group down',
-        enabled: unitIndex !== -1 && unitIndex < units.length - 1,
+        title: place.inRow ? 'Move this row down' : 'Move this group down',
+        enabled: place.canMoveDown,
+        run: () => {
+          move('down');
+        },
+      }),
+    );
+    if (place.inRow) {
+      tools.append(
+        toolButton({
+          label: '←',
+          title: 'Move this group left',
+          enabled: place.canMoveLeft,
+          run: () => {
+            move('left');
+          },
+        }),
+        toolButton({
+          label: '→',
+          title: 'Move this group right',
+          enabled: place.canMoveRight,
+          run: () => {
+            move('right');
+          },
+        }),
+      );
+    }
+    tools.append(
+      toolButton({
+        label: place.beside ? 'Below' : 'Beside',
+        title: place.beside
+          ? 'Put this group below the one before it, on a line of its own'
+          : 'Put this group beside the block or group before it',
+        enabled: place.beside || place.canSitBeside,
         run: () => {
           this.finishEditing();
           this.run(() => {
-            this.config.store.moveGroup({ docId, groupId, direction: 'down' });
+            this.config.store.setGroupBeside({ docId, groupId, beside: !place.beside });
           });
         },
       }),
@@ -872,11 +932,16 @@ export class DocView {
   }
 }
 
-/** Blocks side by side: static/document.css gives the row equal columns. */
-function rowShell(blockElements: HTMLElement[]): HTMLElement {
+/**
+ * One column alone on its line as it is, or columns side by side — blocks, or whole groups — in a row,
+ * to which static/document.css gives equal columns.
+ */
+function rowOf(columns: HTMLElement[]): HTMLElement {
+  const single = columns.length === 1 ? columns[0] : undefined;
+  if (single !== undefined) return single;
   const row = document.createElement('div');
   row.className = 'cd-row';
-  row.append(...blockElements);
+  row.append(...columns);
   return row;
 }
 
@@ -912,37 +977,57 @@ function showGroupCollapsed(state: { section: HTMLElement; tool: HTMLButtonEleme
 }
 
 /**
- * Where the block at `index` may go (see `moveBlock`). Its row moves inside its group, or in no group
- * past whole units. It can sit beside the block before it when both are in one group, and group
- * with the unit below from the last block of its own unit.
+ * Where the block at `index` may go (see `moveBlock`, `setBeside` and `groupWithNext`). A block of a
+ * group moves inside it; a block in no group moves along its row of the document and with that row.
+ * It can sit beside what is before it unless it is the very first block or the first of its group, and
+ * group with the row below from the last block of its group or row.
  */
 function blockPlace(doc: Doc, index: number): BlockPlace {
   const block = doc.blocks[index];
   if (block === undefined) throw new Error(`document "${doc.id}" has no block at ${String(index)}`);
-  const previous = doc.blocks[index - 1];
-  const rows = blockRows(doc.blocks);
-  const row = rows[runIndexAt(rows, index)];
-  const units = blockUnits(doc.blocks);
-  const unitIndex = runIndexAt(units, index);
-  const unit = units[unitIndex];
-  if (row === undefined || unit === undefined) throw new Error(`document "${doc.id}" has no block at ${String(index)}`);
-  const movable = block.groupId === null ? units : groupRows(doc.blocks, block.groupId);
-  const movableIndex = runIndexAt(movable, index);
+  const rows = docRows(doc.blocks);
+  const at = positionOf(rows, index);
+  const grouped = block.groupId !== null;
+  const firstOfGroup = grouped && index === at.item.start;
   return {
-    canMoveUp: movableIndex > 0,
-    canMoveDown: movableIndex < movable.length - 1,
-    inRow: row.end > row.start,
-    canMoveLeft: index > row.start,
-    canMoveRight: index < row.end,
-    canSitBeside: previous !== undefined && previous.groupId === block.groupId,
-    grouping: groupingAt({ grouped: block.groupId !== null, lastOfUnit: index === unit.end, lastUnit: unitIndex === units.length - 1 }),
+    canMoveUp: grouped ? at.itemRowIndex > 0 : at.rowIndex > 0,
+    canMoveDown: grouped ? at.itemRowIndex < at.item.rows.length - 1 : at.rowIndex < rows.length - 1,
+    inRow: grouped ? at.itemRow.end > at.itemRow.start : at.row.items.length > 1,
+    canMoveLeft: grouped ? index > at.itemRow.start : at.itemIndex > 0,
+    canMoveRight: grouped ? index < at.itemRow.end : at.itemIndex < at.row.items.length - 1,
+    beside: block.beside && !firstOfGroup,
+    canSitBeside: index > 0 && !firstOfGroup,
+    firstOfGroup,
+    grouping: groupingAt({ rows, index, grouped }),
   };
 }
 
-function groupingAt(place: { grouped: boolean; lastOfUnit: boolean; lastUnit: boolean }): Grouping {
-  if (place.grouped && !place.lastOfUnit) return 'grouped-already';
-  if (place.lastUnit) return 'nothing-below';
-  return place.lastOfUnit ? 'possible' : 'not-last-in-row';
+/** The same order of refusals as `groupWithNext`. */
+function groupingAt(input: { rows: readonly DocRow[]; index: number; grouped: boolean }): Grouping {
+  const at = positionOf(input.rows, input.index);
+  if (input.grouped && input.index !== at.item.end) return 'grouped-already';
+  const below = input.rows[at.rowIndex + 1];
+  // At the end of the document nothing in the last row can be grouped, so nothing there points elsewhere.
+  if (below === undefined) return 'nothing-below';
+  if (holdsGroupBesideSomething(at.row)) return 'group-in-row';
+  if (input.index !== at.row.end) return 'not-last-in-row';
+  return holdsGroupBesideSomething(below) ? 'group-in-row-below' : 'possible';
+}
+
+/** Where a group may go (see `moveGroup` and `setGroupBeside`): like a block in no group. */
+function groupPlace(input: { doc: Doc; rowCount: number; row: DocRow; rowIndex: number; item: RowItem; itemIndex: number }): GroupPlace {
+  const { doc, rowCount, row, rowIndex, item, itemIndex } = input;
+  const first = doc.blocks[item.start];
+  if (first === undefined) throw new Error(`document "${doc.id}" has no block at ${String(item.start)}`);
+  return {
+    canMoveUp: rowIndex > 0,
+    canMoveDown: rowIndex < rowCount - 1,
+    inRow: row.items.length > 1,
+    canMoveLeft: itemIndex > 0,
+    canMoveRight: itemIndex < row.items.length - 1,
+    beside: first.beside,
+    canSitBeside: item.start > 0,
+  };
 }
 
 /** What an `input` event of the source editor did, as a change of the history. */

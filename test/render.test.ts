@@ -709,4 +709,24 @@ describe('renderDocumentHtml', () => {
     ]);
     expect(article.querySelectorAll('.cd-row > .cd-block > .cd-content')).toHaveLength(3);
   });
+
+  it('stands a whole group beside something in its .cd-row as one .cd-column, and a group on a line of its own in nothing', () => {
+    const doc = manualDoc('Groups', ['a', 'b', 'c', 'd', 'e']);
+    const places: [string | null, boolean][] = [
+      [null, false],
+      ['g', true],
+      ['g', false],
+      ['h', false],
+      ['h', true],
+    ];
+    doc.blocks = doc.blocks.map((block, index) => {
+      const [groupId, beside] = places[index] as [string | null, boolean];
+      return { ...block, groupId, beside };
+    });
+    const article = parse(renderDocumentHtml(doc)).querySelector('article.cd-doc');
+    if (article === null) throw new Error('no article.cd-doc was rendered');
+    const shape = (element: Element): unknown =>
+      element.className === 'cd-block' ? element.textContent?.trim() : { [element.className]: [...element.children].map(shape) };
+    expect([...article.children].map(shape)).toEqual([{ 'cd-row': ['a', { 'cd-column': ['b', 'c'] }] }, { 'cd-row': ['d', 'e'] }]);
+  });
 });

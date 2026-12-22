@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { Clip, Workspace } from '../src/model';
-import { WORKSPACE_FORMAT, WORKSPACE_VERSION, blockRows, blockUnits, parseWorkspace } from '../src/model';
+import type { Block, BlockRun, Clip, Workspace } from '../src/model';
+import { WORKSPACE_FORMAT, WORKSPACE_VERSION, docRows, parseWorkspace } from '../src/model';
 import { CLIP_KEY_PREFIX, WORKSPACE_KEY } from '../src/protocol';
 import type { HistoryLimits } from '../src/editor/history';
 import type { EditorStorage } from '../src/editor/storage';
@@ -135,6 +135,25 @@ function clip(parts: { id: string; markdown: string; capturedAt: string; sequenc
 
 function storedWorkspace(storage: MemoryStorage): Workspace {
   return parseWorkspace(storage.items[WORKSPACE_KEY]);
+}
+
+/**
+ * The rows of a document as text: each block by its Markdown, the blocks of a row joined by `separator`,
+ * a group on a line of its own as the list of its rows, and a group beside something as `(row / row)`.
+ */
+function drawnRows(blocks: readonly Block[], separator: string): (string | string[])[] {
+  const rowText = (run: BlockRun): string =>
+    blocks
+      .slice(run.start, run.end + 1)
+      .map((block) => block.markdown)
+      .join(separator);
+  return docRows(blocks).map((row) => {
+    const only = row.items.length === 1 ? row.items[0] : undefined;
+    if (only !== undefined && only.groupId !== null) return only.rows.map(rowText);
+    return row.items
+      .map((item) => (item.groupId === null ? item.rows.map(rowText).join('') : `(${item.rows.map(rowText).join(' / ')})`))
+      .join(separator);
+  });
 }
 
 afterEach(() => {
@@ -605,18 +624,21 @@ describe('workspace changes', () => {
 });
 
 /**
- * Blocks in groups. `layout` draws a document as its units: a block in no group as its text, a group
- * as the list of its blocks' texts — so every expectation also says the groups stayed unbroken.
+ * Blocks in groups. `layout` draws a document as its blocks in no group and its groups: a block in no
+ * group as its text, a group as the list of its blocks' texts — so every expectation also says the
+ * groups stayed unbroken.
  */
 describe('groups', () => {
   type Layout = (string | string[])[];
 
   function layout(store: WorkspaceStore): Layout {
     const blocks = store.activeDoc().blocks;
-    return blockUnits(blocks).map((unit) => {
-      const texts = blocks.slice(unit.start, unit.end + 1).map((block) => block.markdown);
-      return unit.groupId === null ? (texts[0] as string) : texts;
-    });
+    return docRows(blocks).flatMap((row) =>
+      row.items.map((item) => {
+        const texts = blocks.slice(item.start, item.end + 1).map((block) => block.markdown);
+        return item.groupId === null ? (texts[0] as string) : texts;
+      }),
+    );
   }
 
   /** A store whose one document holds blocks with these texts, in this order, none grouped. */
@@ -657,7 +679,7 @@ describe('groups', () => {
     expect(groupIdOf(store, 'f')).toBe(first);
 
     await store.flushSaves();
-    expect(blockUnits(storedWorkspace(storage).docs[0]?.blocks ?? [])).toHaveLength(1);
+    expect(docRows(storedWorkspace(storage).docs[0]?.blocks ?? [])).toHaveLength(1);
   });
 
   it('refuses to group the last block, or two blocks already in one group', () => {
@@ -734,16 +756,9 @@ describe('groups', () => {
 });
 
 describe('blocks side by side', () => {
-  /** Each unit in order: a row in no group as `a+b`, a group as the list of its rows. */
+  /** Each row in order: `a+b`, a group on a line of its own as the list of its rows (see `drawnRows`). */
   function layout(store: WorkspaceStore): (string | string[])[] {
-    const blocks = store.activeDoc().blocks;
-    const rows = blockRows(blocks);
-    return blockUnits(blocks).map((unit) => {
-      const texts = rows
-        .filter((row) => row.start >= unit.start && row.end <= unit.end)
-        .map((row) => blocks.slice(row.start, row.end + 1).map((block) => block.markdown).join('+'));
-      return unit.groupId === null ? texts.join(' | ') : texts;
-    });
+    return drawnRows(store.activeDoc().blocks, '+');
   }
 
   function storeOf(texts: string[]): { store: WorkspaceStore; storage: MemoryStorage; idOf: (text: string) => string } {
@@ -776,15 +791,15 @@ describe('blocks side by side', () => {
     expect(storedWorkspace(storage).docs[0]?.blocks.map((block) => block.beside)).toEqual([false, false, true, false]);
   });
 
-  it('refuses to put the first block beside anything, or a block beside one of another group', () => {
+  it('refuses to put the first block beside anything, or the first block of a group on its own', () => {
     const { store, idOf } = storeOf(['a', 'b', 'c', 'd']);
     expect(() => store.setBeside({ docId: 'doc-1', blockId: idOf('a'), beside: true })).toThrow(
       'the first block has no block before it to sit beside',
     );
     store.groupWithNext({ docId: 'doc-1', blockId: idOf('b') });
-    for (const text of ['b', 'd']) {
-      expect(() => store.setBeside({ docId: 'doc-1', blockId: idOf(text), beside: true })).toThrow(
-        'a block can only sit beside the block before it when both are in the same group',
+    for (const beside of [true, false]) {
+      expect(() => store.setBeside({ docId: 'doc-1', blockId: idOf('b'), beside })).toThrow(
+        'the first block of a group starts its first row: put the whole group beside or below instead',
       );
     }
     store.setBeside({ docId: 'doc-1', blockId: idOf('c'), beside: true });
@@ -882,17 +897,201 @@ describe('blocks side by side', () => {
   });
 });
 
-/** Blocks are named by their Markdown; a group is a list, a row is joined with `|`. */
+/**
+ * Whole groups in rows of the document, beside blocks in no group or other groups. Rows are drawn as in
+ * `drawnRows`: a group beside something as `(row / row)`.
+ */
+describe('groups side by side', () => {
+  function layout(store: WorkspaceStore): (string | string[])[] {
+    return drawnRows(store.activeDoc().blocks, '+');
+  }
+
+  /** A store whose one document holds these blocks, in this order, `groups` grouped from their first text. */
+  function storeOf(input: { texts: string[]; groups: string[][] }): {
+    store: WorkspaceStore;
+    storage: MemoryStorage;
+    idOf: (text: string) => string;
+    groupOf: (text: string) => string;
+  } {
+    const storage = new MemoryStorage();
+    const { store } = storeWith(storage, workspaceWithOneDoc());
+    for (const text of input.texts) store.appendTextBlock({ docId: 'doc-1', markdown: text });
+    const blockOf = (text: string): Block => {
+      const block = store.activeDoc().blocks.find((candidate) => candidate.markdown === text);
+      if (block === undefined) throw new Error(`no block "${text}"`);
+      return block;
+    };
+    const idOf = (text: string): string => blockOf(text).id;
+    for (const group of input.groups) {
+      for (const text of group.slice(0, -1)) store.groupWithNext({ docId: 'doc-1', blockId: idOf(text) });
+    }
+    const groupOf = (text: string): string => {
+      const groupId = blockOf(text).groupId;
+      if (groupId === null) throw new Error(`block "${text}" is in no group`);
+      return groupId;
+    };
+    return { store, storage, idOf, groupOf };
+  }
+
+  it('puts a whole group beside a group or a block before it, and back below it, and saves where it stands', async () => {
+    const { store, storage, groupOf } = storeOf({ texts: ['a', 'b', 'c', 'd', 'e'], groups: [['b', 'c'], ['d', 'e']] });
+    expect(layout(store)).toEqual(['a', ['b', 'c'], ['d', 'e']]);
+
+    store.setGroupBeside({ docId: 'doc-1', groupId: groupOf('d'), beside: true });
+    expect(layout(store)).toEqual(['a', '(b / c)+(d / e)']);
+    store.setGroupBeside({ docId: 'doc-1', groupId: groupOf('b'), beside: true });
+    expect(layout(store)).toEqual(['a+(b / c)+(d / e)']);
+    store.setGroupBeside({ docId: 'doc-1', groupId: groupOf('b'), beside: false });
+    expect(layout(store)).toEqual(['a', '(b / c)+(d / e)']);
+
+    await store.flushSaves();
+    expect(storedWorkspace(storage).docs[0]?.blocks.map((block) => block.beside)).toEqual([false, false, false, true, false]);
+    store.undo();
+    store.undo();
+    store.undo();
+    expect(layout(store)).toEqual(['a', ['b', 'c'], ['d', 'e']]);
+  });
+
+  it('refuses to put a group beside nothing, and puts a block in no group beside a whole group', () => {
+    const { store, idOf, groupOf } = storeOf({ texts: ['a', 'b', 'c'], groups: [['a', 'b']] });
+    expect(() => store.setGroupBeside({ docId: 'doc-1', groupId: groupOf('a'), beside: true })).toThrow(
+      'the first group has nothing before it to sit beside',
+    );
+    store.setBeside({ docId: 'doc-1', blockId: idOf('c'), beside: true });
+    expect(layout(store)).toEqual(['(a / b)+c']);
+  });
+
+  it('moves a group or a block in no group left and right along its row, keeping each group whole', () => {
+    const { store, idOf, groupOf } = storeOf({ texts: ['a', 'b', 'c', 'd', 'e'], groups: [['a', 'b'], ['d', 'e']] });
+    store.setBeside({ docId: 'doc-1', blockId: idOf('c'), beside: true });
+    store.setGroupBeside({ docId: 'doc-1', groupId: groupOf('d'), beside: true });
+    expect(layout(store)).toEqual(['(a / b)+c+(d / e)']);
+
+    store.moveGroup({ docId: 'doc-1', groupId: groupOf('a'), direction: 'right' });
+    expect(layout(store)).toEqual(['c+(a / b)+(d / e)']);
+    store.moveBlock({ docId: 'doc-1', blockId: idOf('c'), direction: 'right' });
+    expect(layout(store)).toEqual(['(a / b)+c+(d / e)']);
+    store.moveGroup({ docId: 'doc-1', groupId: groupOf('d'), direction: 'left' });
+    expect(layout(store)).toEqual(['(a / b)+(d / e)+c']);
+    expect(store.activeDoc().blocks.map((block) => block.beside)).toEqual([false, false, true, false, true]);
+
+    expect(() => store.moveGroup({ docId: 'doc-1', groupId: groupOf('a'), direction: 'left' })).toThrow(
+      'cannot move left out of its row',
+    );
+    expect(() => store.moveBlock({ docId: 'doc-1', blockId: idOf('c'), direction: 'right' })).toThrow(
+      'cannot move right out of its row',
+    );
+  });
+
+  it('moves a row that holds groups up and down as one, from a group or from a block of the row', () => {
+    const { store, idOf, groupOf } = storeOf({ texts: ['x', 'a', 'b', 'c', 'd', 'y'], groups: [['a', 'b'], ['c', 'd']] });
+    store.setGroupBeside({ docId: 'doc-1', groupId: groupOf('c'), beside: true });
+    expect(layout(store)).toEqual(['x', '(a / b)+(c / d)', 'y']);
+
+    store.moveGroup({ docId: 'doc-1', groupId: groupOf('c'), direction: 'up' });
+    expect(layout(store)).toEqual(['(a / b)+(c / d)', 'x', 'y']);
+    store.setBeside({ docId: 'doc-1', blockId: idOf('x'), beside: true });
+    store.moveBlock({ docId: 'doc-1', blockId: idOf('y'), direction: 'up' });
+    expect(layout(store)).toEqual(['y', '(a / b)+(c / d)+x']);
+    store.moveBlock({ docId: 'doc-1', blockId: idOf('x'), direction: 'up' });
+    expect(layout(store)).toEqual(['(a / b)+(c / d)+x', 'y']);
+  });
+
+  it('keeps a group where it stands when its first block moves inside it, is deleted or is split', () => {
+    const { store, idOf, groupOf } = storeOf({ texts: ['x', 'a', 'b', 'c'], groups: [['a', 'b', 'c']] });
+    store.setBeside({ docId: 'doc-1', blockId: idOf('b'), beside: true });
+    store.setGroupBeside({ docId: 'doc-1', groupId: groupOf('a'), beside: true });
+    expect(layout(store)).toEqual(['x+(a+b / c)']);
+
+    store.moveBlock({ docId: 'doc-1', blockId: idOf('b'), direction: 'left' });
+    expect(layout(store)).toEqual(['x+(b+a / c)']);
+    store.moveBlock({ docId: 'doc-1', blockId: idOf('c'), direction: 'up' });
+    expect(layout(store)).toEqual(['x+(c / b+a)']);
+    store.deleteBlock({ docId: 'doc-1', blockId: idOf('c') });
+    expect(layout(store)).toEqual(['x+(b+a)']);
+    store.setBeside({ docId: 'doc-1', blockId: idOf('a'), beside: false });
+    store.splitBlock({ docId: 'doc-1', blockId: idOf('b'), pieces: ['p', 'q'] });
+    expect(layout(store)).toEqual(['x+(p / q / a)']);
+
+    for (let step = 0; step < 5; step++) store.undo();
+    expect(layout(store)).toEqual(['x+(a+b / c)']);
+  });
+
+  it('moves a block left and right inside a later row of its group, never into the row above', () => {
+    const { store, idOf, groupOf } = storeOf({ texts: ['c', 'a', 'b'], groups: [['c', 'a', 'b']] });
+    store.setBeside({ docId: 'doc-1', blockId: idOf('b'), beside: true });
+    expect(layout(store)).toEqual([['c', 'a+b']]);
+
+    store.moveBlock({ docId: 'doc-1', blockId: idOf('b'), direction: 'left' });
+    expect(layout(store)).toEqual([['c', 'b+a']]);
+    store.moveBlock({ docId: 'doc-1', blockId: idOf('b'), direction: 'right' });
+    expect(layout(store)).toEqual([['c', 'a+b']]);
+    expect(groupOf('b')).toBe(groupOf('c'));
+  });
+
+  it('leaves what stood beside a group beside it when the group\'s last block is deleted', () => {
+    const { store, idOf, groupOf } = storeOf({ texts: ['a', 'b', 'c'], groups: [['a', 'b']] });
+    store.setBeside({ docId: 'doc-1', blockId: idOf('c'), beside: true });
+    store.deleteBlock({ docId: 'doc-1', blockId: idOf('b') });
+    expect(layout(store)).toEqual(['(a)+c']);
+    store.deleteBlock({ docId: 'doc-1', blockId: idOf('a') });
+    expect(layout(store)).toEqual(['c']);
+    expect(() => groupOf('c')).toThrow('in no group');
+  });
+
+  it('ungroups a group that stood beside something onto lines of its own, keeping its rows', () => {
+    const { store, idOf, groupOf } = storeOf({ texts: ['x', 'a', 'b', 'c', 'y', 'z'], groups: [['a', 'b', 'c']] });
+    store.setBeside({ docId: 'doc-1', blockId: idOf('b'), beside: true });
+    store.setGroupBeside({ docId: 'doc-1', groupId: groupOf('a'), beside: true });
+    store.setBeside({ docId: 'doc-1', blockId: idOf('y'), beside: true });
+    store.setBeside({ docId: 'doc-1', blockId: idOf('z'), beside: true });
+    expect(layout(store)).toEqual(['x+(a+b / c)+y+z']);
+
+    store.ungroup({ docId: 'doc-1', groupId: groupOf('a') });
+    expect(layout(store)).toEqual(['x', 'a+b', 'c', 'y+z']);
+  });
+
+  it('groups nothing into a group from a row that holds a group beside something', () => {
+    const { store, idOf, groupOf } = storeOf({ texts: ['z', 'a', 'b', 'c', 'd'], groups: [['a', 'b']] });
+    store.setBeside({ docId: 'doc-1', blockId: idOf('c'), beside: true });
+    expect(layout(store)).toEqual(['z', '(a / b)+c', 'd']);
+
+    for (const text of ['b', 'c']) {
+      expect(() => store.groupWithNext({ docId: 'doc-1', blockId: idOf(text) })).toThrow(
+        'a row that holds a group beside something else cannot be grouped: a group cannot go inside a group',
+      );
+    }
+    expect(() => store.groupWithNext({ docId: 'doc-1', blockId: idOf('z') })).toThrow(
+      'the row below holds a group beside something else: a group cannot go inside a group',
+    );
+    store.setBeside({ docId: 'doc-1', blockId: idOf('c'), beside: false });
+    store.groupWithNext({ docId: 'doc-1', blockId: idOf('b') });
+    expect(layout(store)).toEqual(['z', ['a', 'b', 'c'], 'd']);
+    expect(groupOf('c')).toBe(groupOf('a'));
+  });
+
+  it('inserts a new block below the whole row of the document, or inside a group below the group\'s row', () => {
+    const { store, idOf, groupOf } = storeOf({ texts: ['x', 'a', 'b'], groups: [['a', 'b']] });
+    store.setGroupBeside({ docId: 'doc-1', groupId: groupOf('a'), beside: true });
+    store.insertTextBlockAfter({ docId: 'doc-1', afterBlockId: idOf('x'), markdown: 'n' });
+    expect(layout(store)).toEqual(['x+(a / b)', 'n']);
+    store.insertTextBlockAfter({ docId: 'doc-1', afterBlockId: idOf('a'), markdown: 'm' });
+    expect(layout(store)).toEqual(['x+(a / m / b)', 'n']);
+  });
+
+  it('splits only a block that stands alone on its line', () => {
+    const { store, idOf, groupOf } = storeOf({ texts: ['x', 'a', 'b'], groups: [['a', 'b']] });
+    store.setGroupBeside({ docId: 'doc-1', groupId: groupOf('a'), beside: true });
+    expect(() => store.splitBlock({ docId: 'doc-1', blockId: idOf('x'), pieces: ['p', 'q'] })).toThrow('shares its line');
+    store.splitBlock({ docId: 'doc-1', blockId: idOf('b'), pieces: ['p', 'q'] });
+    expect(layout(store)).toEqual(['x+(a / p / q)']);
+  });
+});
+
+/** Blocks are named by their Markdown; a group is a list, a row is joined with `|` (see `drawnRows`). */
 describe('splitting a block', () => {
   function layout(store: WorkspaceStore): (string | string[])[] {
-    const blocks = store.activeDoc().blocks;
-    const rows = blockRows(blocks);
-    return blockUnits(blocks).flatMap((unit): (string | string[])[] => {
-      const drawn = rows
-        .filter((row) => row.start >= unit.start && row.end <= unit.end)
-        .map((row) => blocks.slice(row.start, row.end + 1).map((block) => block.markdown).join('|'));
-      return unit.groupId === null ? drawn : [drawn];
-    });
+    return drawnRows(store.activeDoc().blocks, '|');
   }
 
   function storeOf(texts: string[]): { store: WorkspaceStore; storage: MemoryStorage; log: Recorder; idOf: (text: string) => string } {
@@ -1024,7 +1223,7 @@ describe('reading a stored workspace with groups', () => {
     ]);
   });
 
-  it('refuses a first block beside nothing, and a block beside one of another group', () => {
+  it('refuses a first block beside nothing, and reads blocks and whole groups beside one another', () => {
     const block = (id: string, groupId: string | null, beside: boolean): Record<string, unknown> => ({
       id,
       markdown: id,
@@ -1035,11 +1234,28 @@ describe('reading a stored workspace with groups', () => {
     expect(() => parseWorkspace(stored(WORKSPACE_VERSION, [block('b1', null, true)]))).toThrow(
       '$.docs[0].blocks[0].beside: the first block has no block before it to sit beside',
     );
-    expect(() => parseWorkspace(stored(WORKSPACE_VERSION, [block('b1', null, false), block('b2', 'g', true)]))).toThrow(
-      '$.docs[0].blocks[1].beside: a block can only sit beside the block before it when both are in the same group',
+    const read = parseWorkspace(
+      stored(WORKSPACE_VERSION, [
+        block('b1', null, false),
+        block('b2', 'g', true),
+        block('b3', 'g', true),
+        block('b4', 'g', false),
+        block('b5', 'h', true),
+        block('b6', null, true),
+      ]),
     );
-    const read = parseWorkspace(stored(WORKSPACE_VERSION, [block('b1', 'g', false), block('b2', 'g', true)]));
-    expect(blockRows(read.docs[0]?.blocks ?? [])).toEqual([{ start: 0, end: 1 }]);
+    expect(drawnRows(read.docs[0]?.blocks ?? [], '+')).toEqual(['b1+(b2+b3 / b4)+(b5)+b6']);
+  });
+
+  it('reads a workspace from before groups sat side by side as it was, as the current version', () => {
+    const blocks = [
+      { id: 'b1', markdown: 'x', origin, groupId: 'g', beside: false },
+      { id: 'b2', markdown: 'y', origin, groupId: 'g', beside: true },
+      { id: 'b3', markdown: 'z', origin, groupId: null, beside: false },
+    ];
+    const workspace = parseWorkspace(stored(3, blocks));
+    expect(workspace.version).toBe(WORKSPACE_VERSION);
+    expect(workspace.docs[0]?.blocks).toEqual(blocks);
   });
 
   it('refuses a group whose blocks do not follow one another', () => {

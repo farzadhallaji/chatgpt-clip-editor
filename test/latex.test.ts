@@ -245,6 +245,29 @@ describe('LaTeX of a whole document', () => {
     );
   });
 
+  it('puts a whole group beside a block into one minipage of the row, holding the group\'s own rows', () => {
+    const draft = doc({
+      title: 'T',
+      blocks: [
+        { markdown: 'a', beside: false },
+        { markdown: 'b', beside: true },
+        { markdown: 'c', beside: false },
+        { markdown: 'd', beside: true },
+      ],
+    });
+    draft.blocks = draft.blocks.map((block, index) => ({ ...block, groupId: index === 0 ? null : 'g' }));
+    const width = '\\dimexpr(\\linewidth-1.5em*1)/2\\relax';
+    const row = (bodies: string[]): string =>
+      [
+        '\\noindent',
+        bodies
+          .map((body) => [`\\begin{minipage}[t]{${width}}`, '\\setlength{\\parskip}{\\columnparskip}', '\\vspace{0pt}', body, '\\end{minipage}%'].join('\n'))
+          .join('\n\\hspace{1.5em}%\n'),
+      ].join('\n');
+    const latex = documentLatexDraft(draft).finish(new Map()).latex;
+    expect(latex).toContain(`\\begin{document}\n${row(['a', `b\n\n${row(['c', 'd'])}`])}\n\n\\end{document}`);
+  });
+
   it('lists the characters of every block that pdfLaTeX has no form for', () => {
     const output = documentLatexDraft(
       doc({ title: 'A 🚀', blocks: [{ markdown: '😀', beside: false }, { markdown: '✨', beside: false }] }),
