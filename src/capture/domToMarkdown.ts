@@ -21,8 +21,10 @@
  *
  * Pictures (see "visuals" below) come back as something the editor can render and the user can fix:
  * a diagram ChatGPT drew as an SVG becomes an editable ```svg fence with the theme colour it baked
- * into its root removed, a `<canvas>` becomes a PNG, and the favicon chips of its citations are
- * dropped together with the chip around them.
+ * into its root removed, an icon ChatGPT put in its reply (such as the arrows of a flow chart) stays
+ * a small picture where it stood, a `<canvas>` becomes a PNG, and the favicon chips of its citations
+ * are dropped together with the chip around them. A card ChatGPT lays a reply out in — boxes, grids
+ * and rows — becomes nested fenced divs (see `cardDiv`), so its layout comes along with its text.
  *
  * Nothing here invents a value it was not given: a missing message body, a missing message id and a
  * math element without recoverable TeX all throw, naming the message.
@@ -161,14 +163,43 @@ type VisualMarkdown = { markdown: string; ownBlock: boolean };
 const VISUAL_TAGS: ReadonlySet<string> = new Set(['img', 'svg', 'canvas']);
 
 /**
- * The marker ChatGPT puts on the root of a component it draws itself. On an `<svg>` it means a
- * diagram ("widget"); `isMathRoot` reads the `math` value of the same attribute.
+ * The marker ChatGPT puts on the root of a component it draws itself; `isMathRoot` reads the `math`
+ * value of the same attribute. On an `<svg>`, DIAGRAM_COMPONENT means a diagram ("widget") and
+ * ICON_COMPONENT one of the small pictures inside the reply, such as the arrows between the boxes
+ * of a flow chart ChatGPT draws out of HTML.
  */
 const DIAGRAM_ATTRIBUTE = 'data-d-component';
+const DIAGRAM_COMPONENT = 'svg';
+const ICON_COMPONENT = 'icon';
 
 /**
- * The smallest rendered box an inline `<svg>` must fill to be content rather than one of ChatGPT's
- * icons. Everything smaller stays a skipped icon.
+ * The components of a card, the layout ChatGPT draws some replies in (seen 2026-12): a card holds
+ * grids, rows and boxes; a grid's items are its cells. Each becomes a fenced div of the same part of a
+ * card (see `cardDiv`); src/render/markdown.ts (`DivLayout`) says what those draw.
+ */
+const CARD_COMPONENT = 'card';
+const GRID_COMPONENT = 'grid';
+const GRID_ITEM_COMPONENT = 'grid-item';
+const BOX_COMPONENT = 'box';
+const ROW_COMPONENT = 'row';
+const CARD_COMPONENTS: ReadonlySet<string> = new Set([CARD_COMPONENT, GRID_COMPONENT, GRID_ITEM_COMPONENT, BOX_COMPONENT, ROW_COMPONENT]);
+
+/**
+ * The theme colour ChatGPT shades a box with. A box filled with it becomes a `surface` box, which the
+ * editor shades in its own palette; any other theme colour (the card's own elevated surface among
+ * them) is the page's and leaves a box unshaded.
+ */
+const SHADED_SURFACE_PROPERTY = '--color-surface-secondary';
+
+/** A grid's equal columns, as ChatGPT writes its `grid-template-columns`: `repeat(3, minmax(0px, 1fr))`. */
+const GRID_COLUMN_REPEAT = /^repeat\(\s*(\d+)\s*,/;
+
+/** An `rgb()`/`rgba()` colour as the browser writes it back: `rgb(21, 128, 61)`, `rgba(0, 0, 0, 0.5)`. */
+const RGB_COLOR = /^rgba?\(\s*(\d+)\s*[, ]\s*(\d+)\s*[, ]\s*(\d+)\s*(?:[,/]\s*([\d.]+)(%?)\s*)?\)$/;
+
+/**
+ * The smallest rendered box an unmarked inline `<svg>` must fill to be content rather than one of
+ * ChatGPT's page icons. Everything smaller stays a skipped icon.
  */
 const CONTENT_SVG_MIN_WIDTH_PX = 64;
 const CONTENT_SVG_MIN_HEIGHT_PX = 48;
@@ -282,6 +313,18 @@ export function messageIdOf(messageEl: Element): string {
     if (first !== undefined && first !== '') return first;
   }
   throw new Error('message element has neither data-message-id nor data-chatgpt-search-message-ids');
+}
+
+/**
+ * Every message id a message element stands for: its own, or each id the newer markup lists for a
+ * reply ChatGPT draws as one though its data holds it as several messages. Empty for one with none.
+ */
+export function messageIdsListedBy(messageEl: Element): string[] {
+  const id = messageEl.getAttribute('data-message-id');
+  if (id !== null && id !== '') return [id];
+  const ids = messageEl.getAttribute('data-chatgpt-search-message-ids');
+  if (ids === null) return [];
+  return ids.trim().split(HTML_SPACE_RUN).filter((listed) => listed !== '');
 }
 
 function searchUnitKey(messageEl: Element): string | null {
@@ -416,8 +459,8 @@ function convertAssistantBody(body: Element, ctx: Ctx): string {
 
 /**
  * Converts the children of a block container. Block elements become their own parts; runs of text
- * and inline elements are gathered into paragraph parts. `div` is transparent, which is how the
- * `.markdown` root and ChatGPT's table wrappers are traversed.
+ * and inline elements are gathered into paragraph parts. A `div` is transparent, which is how the
+ * `.markdown` root and ChatGPT's table wrappers are traversed, unless it is part of a card.
  */
 function collectBlockParts(parent: Node, ctx: Ctx): BlockPart[] {
   const parts: BlockPart[] = [];
@@ -464,6 +507,8 @@ function convertBlockElement(el: Element, ctx: Ctx): BlockPart[] | null {
   // A picture that stands on its own is a block: a widget's title, picture and caption then arrive
   // as three blocks instead of one run with the caption glued to the picture.
   if (VISUAL_TAGS.has(tag) && isBlockLevelVisual(el)) return visualBlock(el, ctx);
+  const component = el.getAttribute(DIAGRAM_ATTRIBUTE);
+  if (component !== null && CARD_COMPONENTS.has(component)) return cardDiv(el, component, ctx);
   switch (tag) {
     case 'p':
       return inlineBlock(el, ctx);
@@ -549,6 +594,110 @@ function orderedListStart(listEl: Element, messageId: string): number {
     throw new Error(`message ${messageId}: <ol start="${attr}"> is not an integer`);
   }
   return value;
+}
+
+// --- cards ----------------------------------------------------------------------------------------
+
+/**
+ * One component of a card as a fenced div: `::: {.box .border .center}`, its blocks, `:::`. A grid
+ * item that only holds one other component, as ChatGPT's do, is that component, one level less to
+ * edit. An outer fence is longer than every fence inside it, so a reader that pairs fences by their
+ * length sees the same nesting as Pandoc. A component left with nothing in it is dropped.
+ */
+function cardDiv(el: Element, component: string, ctx: Ctx): BlockPart[] {
+  const attributes = cardAttributes(el, component);
+  if (component === GRID_ITEM_COMPONENT && attributes.length === 1) {
+    const only = soleCardChild(el, ctx);
+    if (only !== null) return cardDiv(only.el, only.component, ctx);
+  }
+  const inner = collectBlockParts(el, ctx)
+    .map((part) => part.markdown)
+    .join('\n\n');
+  if (inner === '') return [];
+  let longest = 0;
+  for (const line of inner.split('\n')) {
+    const run = /^:+/.exec(line.trimStart());
+    if (run !== null) longest = Math.max(longest, run[0].length);
+  }
+  const fence = ':'.repeat(Math.max(3, longest + 1));
+  return [{ markdown: `${fence} {${attributes.join(' ')}}\n${inner}\n${fence}`, fromList: false }];
+}
+
+/**
+ * The attributes of a component's div: the part of a card it is first, then what dresses it. A grid
+ * item or box laid out in a row is a `row`. A box painted in a colour of its own keeps it as `fill`,
+ * and `dark` when ChatGPT draws what is on it in its dark theme.
+ */
+function cardAttributes(el: Element, component: string): string[] {
+  const kind =
+    component === CARD_COMPONENT || component === GRID_COMPONENT || component === ROW_COMPONENT
+      ? component
+      : el.getAttribute('data-d-direction') === 'row'
+        ? ROW_COMPONENT
+        : BOX_COMPONENT;
+  const attributes = [`.${kind}`];
+  if (el.hasAttribute('data-d-has-border')) attributes.push('.border');
+  const paint = boxPaint(el);
+  if (paint !== null && paint.kind === 'surface') attributes.push('.surface');
+  if (el.getAttribute('data-d-align') === 'center') attributes.push('.center');
+  if (paint !== null && paint.kind === 'fill') {
+    if (el.getAttribute('data-theme') === 'dark') attributes.push('.dark');
+    attributes.push(`fill="${paint.color}"`);
+  }
+  if (kind === GRID_COMPONENT) {
+    const repeat = GRID_COLUMN_REPEAT.exec(inlineStyleValue(el, 'grid-template-columns'));
+    if (repeat !== null && repeat[1] !== undefined) attributes.push(`columns=${repeat[1]}`);
+  }
+  return attributes;
+}
+
+/** What a component's own background paints it with. */
+type BoxPaint = { kind: 'surface' } | { kind: 'fill'; color: string };
+
+/**
+ * ChatGPT's shaded surface, a colour of its own (as `#rrggbb`), or nothing (null): no background, a
+ * see-through one, another theme colour, which is the page's own, or a colour the browser hands back
+ * as written, which is read as none. The browser hands a colour written in hex or `rgb()` back as
+ * `rgb()` or `rgba()`; a keyword such as `green`, `oklch()`, `color-mix()` and the like it keeps.
+ */
+function boxPaint(el: Element): BoxPaint | null {
+  const background = inlineStyleValue(el, 'background-color');
+  const variable = /^var\(\s*(--[\w-]+)/i.exec(background);
+  if (variable !== null && variable[1] !== undefined) {
+    return variable[1].toLowerCase() === SHADED_SURFACE_PROPERTY ? { kind: 'surface' } : null;
+  }
+  const rgb = RGB_COLOR.exec(background);
+  if (rgb === null) return null;
+  const [, red, green, blue, alpha, percent] = rgb;
+  if (alpha !== undefined && Number(alpha) < (percent === '%' ? 100 : 1)) return null;
+  const channels = [red, green, blue].map((channel) => Number(channel));
+  if (channels.some((channel) => !(channel >= 0 && channel <= 255))) return null;
+  return { kind: 'fill', color: `#${channels.map((channel) => channel.toString(16).padStart(2, '0')).join('')}` };
+}
+
+/** The one card component a grid item holds and nothing else, or null. */
+function soleCardChild(el: Element, ctx: Ctx): { el: Element; component: string } | null {
+  let only: { el: Element; component: string } | null = null;
+  for (const child of el.childNodes) {
+    if (isSkippedUi(child) || !includesNode(child, ctx)) continue;
+    if (child.nodeType === TEXT_NODE) {
+      if ((child as Text).data.trim() !== '') return null;
+      continue;
+    }
+    if (child.nodeType !== ELEMENT_NODE) continue;
+    const childEl = child as Element;
+    const component = childEl.getAttribute(DIAGRAM_ATTRIBUTE);
+    if (only !== null || component === null || component === GRID_ITEM_COMPONENT || !CARD_COMPONENTS.has(component)) return null;
+    only = { el: childEl, component };
+  }
+  return only;
+}
+
+/** One property of an element's inline style, as the browser's CSS parser reads it; '' when unset. */
+function inlineStyleValue(el: Element, property: string): string {
+  const style = (el as { style?: CSSStyleDeclaration }).style;
+  if (style === undefined) return '';
+  return style.getPropertyValue(property).trim();
 }
 
 /** A list item's own blocks. A nested list follows its item text directly, keeping the list tight. */
@@ -909,14 +1058,15 @@ function imageMarkdown(el: Element, ctx: Ctx, target: InlineTarget): VisualMarkd
 /**
  * An SVG document as Markdown: a ```svg fence, which the renderer draws as a picture, keeps in a
  * collapsed source view and lets the user edit. A pipe-table cell is one line and cannot hold a
- * fence, so inside one the document stays a `data:` URL picture.
+ * fence, and an icon is part of the line or the column of boxes it sits in rather than a diagram,
+ * so either stays a `data:` URL picture, where it stood.
  */
 function svgMarkdown(svg: string, el: Element, target: InlineTarget): VisualMarkdown {
   const document_ = withoutBakedRootColor(svg);
-  if (target === 'tableCell') {
+  if (target === 'tableCell' || el.getAttribute(DIAGRAM_ATTRIBUTE) === ICON_COMPONENT) {
     return {
       markdown: `![${imageAlt(el, target)}](${linkDestination(svgDataUrl(document_), target)})`,
-      ownBlock: false,
+      ownBlock: isOwnBlock(el, target),
     };
   }
   return { markdown: `\`\`\`svg\n${document_.trim()}\n\`\`\``, ownBlock: true };
@@ -992,8 +1142,9 @@ function isBlockLevelVisual(el: Element): boolean {
 }
 
 /**
- * An inline `<svg>` that is content rather than one of ChatGPT's icons: its own diagram component,
- * or a box at least CONTENT_SVG_MIN_WIDTH_PX by CONTENT_SVG_MIN_HEIGHT_PX.
+ * An inline `<svg>` that is content rather than one of ChatGPT's page icons: its own diagram
+ * component, an icon component of the reply, or a box at least CONTENT_SVG_MIN_WIDTH_PX by
+ * CONTENT_SVG_MIN_HEIGHT_PX.
  *
  * The size is the RENDERED box, as `getBoundingClientRect` reports it. An element with no layout
  * box at all reports 0x0 for an icon and a diagram alike — a hidden ancestor, or a turn ChatGPT has
@@ -1003,7 +1154,8 @@ function isBlockLevelVisual(el: Element): boolean {
  * jsdom has no layout, so every box is 0x0 there and the tests state the rect they mean explicitly.
  */
 function isContentSvg(el: Element): boolean {
-  if (el.hasAttribute(DIAGRAM_ATTRIBUTE)) return true;
+  const component = el.getAttribute(DIAGRAM_ATTRIBUTE);
+  if (component === DIAGRAM_COMPONENT || component === ICON_COMPONENT) return true;
   const rect = el.getBoundingClientRect();
   const size = rect.width > 0 || rect.height > 0 ? rect : declaredSvgSize(el);
   if (size === null) return false;
@@ -1175,6 +1327,8 @@ function escapeInline(text: string, where: EscapeContext): string {
 function escapeLineStart(text: string): string {
   if (/^#{1,6}(\s|$)/.test(text)) return `\\${text}`;
   if (text.startsWith('>')) return `\\${text}`;
+  // Three colons open or close a fenced div, the editor's cards; `\:` is an escaped colon.
+  if (text.startsWith(':::')) return `\\${text}`;
   // A line of only `=` or only `-` underlines the line above it into a setext heading — including
   // `==` and `--`, which no other rule here catches. CommonMark counts both characters as escapable
   // punctuation, so `\=` and `\-` render as the characters themselves.

@@ -1,9 +1,10 @@
 /**
- * The corner handle that resizes a picture of a rendered block: an image, an SVG fence or a raw SVG
- * block, each numbered with `data-cd-picture` by src/render/markdown.ts. It appears over the bottom
- * right corner of the picture under the pointer; dragging it sets the picture's width as a share of
- * its column. A double-click goes back to the natural size; with the handle focused the arrow keys
- * change the width a step at a time; Escape during a drag puts the old width back.
+ * The corner handle that resizes a picture of a rendered block: an image, an SVG fence, a raw SVG
+ * block or a card, each numbered with `data-cd-picture` by src/render/markdown.ts. It appears over
+ * the bottom right corner of the picture under the pointer; dragging it sets the picture's width as a
+ * share of its column. A double-click goes back to the natural size (a card's is the whole column);
+ * with the handle focused the arrow keys change the width the Markdown gives it a step at a time;
+ * Escape during a drag puts the old width back.
  *
  * Grabbing the handle focuses it, and a focused handle stays with its picture when the pointer moves
  * on (a resized picture's corner moves away from under the pointer), until it loses focus.
@@ -28,7 +29,7 @@ const MIN_PERCENT = 5;
 const MAX_PERCENT = 100;
 const STEP_PERCENT = 5;
 const IDLE_LABEL = '↘';
-const HANDLE_TITLE = `Drag to resize this picture. Double-click: its natural size. Arrow keys: ${String(STEP_PERCENT)}% at a time.`;
+const HANDLE_TITLE = `Drag to resize this picture or card. Double-click: its natural size, or a card's full width. Arrow keys: ${String(STEP_PERCENT)}% at a time.`;
 const DRAGGING_CLASS = 'ed-picture-handle-dragging';
 
 type Target = { blockId: string; number: number; picture: HTMLElement };
@@ -189,10 +190,14 @@ export class PictureHandle {
     const step = keyStep(event.key);
     if (step === 0) return;
     event.preventDefault();
+    const stored = storedPercentOf(this.target.picture);
+    if (stored !== null) {
+      this.commit(clampPercent(stored + step));
+      return;
+    }
     const columnWidth = columnWidthOf(this.target.picture);
     if (columnWidth <= 0) return;
-    const current = Math.round((this.target.picture.getBoundingClientRect().width / columnWidth) * 100);
-    this.commit(clampPercent(current + step));
+    this.commit(clampPercent(Math.round((this.target.picture.getBoundingClientRect().width / columnWidth) * 100) + step));
   }
 
   /**
@@ -282,6 +287,16 @@ function columnWidthOf(picture: HTMLElement): number {
     box = box.parentElement;
   }
   return 0;
+}
+
+/**
+ * The share of its column a picture's Markdown gives it, as the renderer writes it on the picture
+ * (`width:NN%`); null for a picture at its own size. An arrow key steps from it rather than from what
+ * is drawn, which in a row short of room can be narrower than the share.
+ */
+function storedPercentOf(picture: HTMLElement): number | null {
+  const match = /^(\d+)%$/.exec(picture.style.width);
+  return match === null ? null : Number(match[1]);
 }
 
 function numberedPicture(number: number): string {

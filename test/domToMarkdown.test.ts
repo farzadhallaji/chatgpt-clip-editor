@@ -626,6 +626,174 @@ describe('visuals', () => {
     );
   });
 
+  /**
+   * The user's bug: ChatGPT draws a flow chart of its own out of boxes, with a small arrow icon
+   * (`data-d-component="icon"`) between the steps. Each arrow came out as an SVG block of its own,
+   * with a source view, as if it were a diagram.
+   */
+  it('keeps an icon ChatGPT puts in its reply as a small picture where it stood, not as a diagram', () => {
+    const arrow =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="currentColor"' +
+      ' data-d-component="icon"><path d="M12 18 6 12h12z"/></svg>';
+    const el = assistantMessage(
+      `<div><p>Incident raw pixels</p></div><div>${arrow}</div><div><p>Concatenate</p></div><p>then ${arrow} fuse</p>`,
+    );
+    const picture = `![](data:image/svg+xml;charset=utf-8,${encodeURIComponent(arrow)})`;
+    expect(messageToMarkdown(el, { kind: 'whole' }).markdown).toBe(
+      ['Incident raw pixels', picture, 'Concatenate', `then ${picture} fuse`].join('\n\n'),
+    );
+  });
+
+  /**
+   * The same arrows in the shape ChatGPT draws such a chart in (seen 2026-12): a `card` holding a
+   * `grid` of columns and a `row`, each step a `box`, the arrows `icon`s straight inside a box between
+   * its paragraphs or in a box of their own, and a plus between the two boxes of the row. The text
+   * here is neutral; the components and their nesting are the observed ones.
+   */
+  /** The pieces of a ChatGPT card (seen 2026-12), with synthetic text. */
+  const icon = (d: string): string =>
+    `<svg width="1em" height="1em" viewBox="0 0 24 24" fill="currentColor" data-d-component="icon" style="font-size: 16px;"><path d="${d}"></path></svg>`;
+  const DOWN = 'M12 18 6 12h12z';
+  const PLUS = 'M11 5h2v14h-2zM5 11h14v2H5z';
+  const cardMath = (tex: string): string =>
+    '<span data-d-component="math" dir="ltr"><span class="katex"><span class="katex-mathml"><math><semantics><mrow><mi>x</mi></mrow>' +
+    `<annotation encoding="application/x-tex">${tex}</annotation></semantics></math></span>` +
+    '<span class="katex-html" aria-hidden="true">x</span></span></span>';
+  const cardText = (inner: string): string => `<p data-d-text-flow="" data-d-component="text">${inner}</p>`;
+  const cardStrong = (inner: string): string => cardText(`<span data-d-component="text" data-d-inline=""><strong>${inner}</strong></span>`);
+  const gridItem = (inner: string): string => `<div data-d-component="grid-item" data-d-direction="col" data-d-variant="transparent">${inner}</div>`;
+  /** As saved: the namespace an `<img>` needs, and the root style as the colour stripping writes it. */
+  const iconPicture = (d: string): string =>
+    `![](data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="currentColor" data-d-component="icon" style="font-size: 16px"><path d="${d}"/></svg>`,
+    )})`;
+
+  it('writes a ChatGPT card as nested fenced divs, its icons small pictures in reading order', () => {
+    const box = (inner: string): string => `<div data-d-align="center" data-d-component="box" data-d-direction="col">${inner}</div>`;
+    const el = assistantMessage(
+      '<div data-d-component="card" data-d-direction="col"><div data-d-component="grid">' +
+        gridItem(box(cardText('Source A') + cardText(cardMath('a\\in\\mathbb R^{4}')) + icon(DOWN) + cardText('Step A') + icon(DOWN) + cardStrong('4 values'))) +
+        gridItem(box(cardText('Source B') + icon(DOWN) + cardStrong('2 values'))) +
+        `</div>${box(icon(DOWN))}${box(cardText(`Join ${cardMath('4+2=6')}`))}` +
+        `<div data-d-align="center" data-d-component="row" data-d-direction="row">${box(cardText('Left') + cardStrong('4'))}${icon(PLUS)}${box(cardText('Right') + cardStrong('2'))}</div>` +
+        '</div>',
+    );
+    const down = iconPicture(DOWN);
+    expect(messageToMarkdown(el, { kind: 'whole' }).markdown).toBe(
+      [
+        '::::: {.card}',
+        ':::: {.grid}',
+        '::: {.box .center}',
+        ['Source A', '$a\\in\\mathbb R^{4}$', down, 'Step A', down, '**4 values**'].join('\n\n'),
+        ':::',
+        '',
+        '::: {.box .center}',
+        ['Source B', down, '**2 values**'].join('\n\n'),
+        ':::',
+        '::::',
+        '',
+        '::: {.box .center}',
+        down,
+        ':::',
+        '',
+        '::: {.box .center}',
+        'Join $4+2=6$',
+        ':::',
+        '',
+        ':::: {.row .center}',
+        '::: {.box .center}',
+        'Left\n\n**4**',
+        ':::',
+        '',
+        iconPicture(PLUS),
+        '',
+        '::: {.box .center}',
+        'Right\n\n**2**',
+        ':::',
+        '::::',
+        ':::::',
+      ].join('\n'),
+    );
+  });
+
+  it("keeps a card's columns, frames, shading and painted box", () => {
+    const framed = (inner: string): string =>
+      `<div data-d-align="center" data-d-auto-spacing="" data-d-component="box" data-d-direction="col" data-d-has-border="" style="border: 1px solid var(--color-border); padding-block: calc(var(--spacing, 0.25rem) * 2);">${inner}</div>`;
+    const shaded = (inner: string): string =>
+      `<div data-d-align="center" data-d-component="box" data-d-direction="col" style="--smoothing-background-color: var(--color-surface-secondary); background-color: var(--color-surface-secondary);">${inner}</div>`;
+    const grid = (inner: string): string =>
+      `<div data-d-component="grid" style="row-gap: calc(var(--spacing, 0.25rem) * 4); grid-template-columns: repeat(2, minmax(0px, 1fr));">${inner}</div>`;
+    const el = assistantMessage(
+      '<div data-d-component="card" data-d-direction="col" data-d-has-border="" data-d-variant="default" style="--smoothing-background-color: var(--color-surface-elevated); border: 1px solid var(--color-border); background-color: var(--color-surface-elevated);">' +
+        grid(gridItem(framed(cardText('North input') + cardStrong('8 channels'))) + gridItem(framed(cardText('South input') + cardStrong('8 channels')))) +
+        grid(gridItem(shaded(cardText('North head') + cardText(`Linear ${cardMath('8\\rightarrow1')}`))) + gridItem(shaded(cardText('Merge both inputs')))) +
+        `<div data-d-align="center" data-d-component="box" data-d-direction="col">${icon(DOWN)}</div>` +
+        framed('Add both scores') +
+        '<div data-d-align="center" data-d-component="box" data-d-direction="col" data-theme="dark" style="--smoothing-background-color: #15803d; background-color: rgb(21, 128, 61);">' +
+        `${cardText('Sigmoid')}${cardStrong('Final probability')}<p data-d-component="text">${cardMath('16\\times16')}</p></div>` +
+        '</div>',
+    );
+    expect(messageToMarkdown(el, { kind: 'whole' }).markdown).toBe(
+      [
+        '::::: {.card .border}',
+        ':::: {.grid columns=2}',
+        '::: {.box .border .center}\nNorth input\n\n**8 channels**\n:::',
+        '',
+        '::: {.box .border .center}\nSouth input\n\n**8 channels**\n:::',
+        '::::',
+        '',
+        ':::: {.grid columns=2}',
+        '::: {.box .surface .center}\nNorth head\n\nLinear $8\\rightarrow1$\n:::',
+        '',
+        '::: {.box .surface .center}\nMerge both inputs\n:::',
+        '::::',
+        '',
+        `::: {.box .center}\n${iconPicture(DOWN)}\n:::`,
+        '',
+        '::: {.box .border .center}\nAdd both scores\n:::',
+        '',
+        '::: {.box .center .dark fill="#15803d"}\nSigmoid\n\n**Final probability**\n\n$16\\times16$\n:::',
+        ':::::',
+      ].join('\n'),
+    );
+  });
+
+  it('paints a box only in a colour it can keep, and keeps a grid item that is more than one box', () => {
+    const box = (style: string, inner: string): string => `<div data-d-component="box" style="${style}">${inner}</div>`;
+    const el = assistantMessage(
+      '<div data-d-component="card">' +
+        box('background-color: rgba(37, 99, 235, 0.5)', cardText('see-through')) +
+        box('background-color: #2563EB', cardText('hex')) +
+        box('background-color: var(--color-accent-blue)', cardText('theme')) +
+        '<div data-d-component="grid">' +
+        `<div data-d-component="grid-item" data-d-has-border="">${box('', cardText('framed item'))}</div>` +
+        gridItem(box('', cardText('one')) + box('', cardText('two'))) +
+        '</div></div>',
+    );
+    expect(messageToMarkdown(el, { kind: 'whole' }).markdown).toBe(
+      [
+        ':::::: {.card}',
+        '::: {.box}\nsee-through\n:::',
+        '',
+        '::: {.box fill="#2563eb"}\nhex\n:::',
+        '',
+        '::: {.box}\ntheme\n:::',
+        '',
+        '::::: {.grid}',
+        ':::: {.box .border}\n::: {.box}\nframed item\n:::\n::::',
+        '',
+        ':::: {.box}\n::: {.box}\none\n:::\n\n::: {.box}\ntwo\n:::\n::::',
+        ':::::',
+        '::::::',
+      ].join('\n'),
+    );
+  });
+
+  it('escapes prose that would open or close a card', () => {
+    const el = assistantMessage('<p>::: {.box}</p><p>:::</p><p>::not a fence</p>');
+    expect(messageToMarkdown(el, { kind: 'whole' }).markdown).toBe('\\::: {.box}\n\n\\:::\n\n::not a fence');
+  });
+
   it('takes an unmarked inline svg as content once its rendered box is big enough', () => {
     const el = assistantMessage('<div><svg viewBox="0 0 80 60"><rect width="80" height="60"/></svg></div>');
     const svg = el.querySelector('svg');

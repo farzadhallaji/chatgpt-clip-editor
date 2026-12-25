@@ -9,13 +9,18 @@ to PDF.
 
 - **Clip live, from any open ChatGPT tab.** Select text and press **Send to editor**, press **Clip**
   on a whole message, or tick the checkboxes beside the parts you want — or the one box that takes a
-  whole reply. The editor's **From open tabs** drawer pulls messages from every open conversation
-  too.
+  whole reply, or the **☑** tab that takes the whole chat. The editor's **From open tabs** drawer
+  pulls messages from every open conversation too.
 - **Math stays math.** Formulas arrive as their TeX source and are rendered with bundled KaTeX
   (fonts inlined, nothing fetched).
 - **Diagrams follow the theme.** ChatGPT's SVG diagrams arrive as editable ```` ```svg ```` blocks
   with the dark-theme text colour taken out. Their labels are dark in the Light theme and on paper,
   and in the Night theme they take the colour of the text around them, straight on the dark page.
+  The small icons ChatGPT puts in a reply, such as the arrows of a flow chart, stay small pictures
+  where they stood, in the same colours.
+- **Cards keep their layout.** A reply ChatGPT lays out as a card — framed and shaded boxes, grids
+  of columns, rows side by side, a box painted a colour of its own — arrives as that card, in the
+  Light and Night themes, on paper and in the LaTeX, and stays editable as Markdown fenced divs.
 - **Images survive.** Pictures are embedded as `data:` URLs, so a clip outlives ChatGPT's expiring
   image links.
 - **Edit with a live preview.** Each block opens its source next to the rendered result. Paste or
@@ -118,13 +123,33 @@ open tabs** drawer offers a **Reload tab** button for it.
   ticks every part of that reply, shows a dash when only some of them are ticked, and a click on it
   when all are unticks them all. It stays in view while you scroll through a long reply, and pointing
   at it outlines the whole reply. Untick a few parts afterwards to leave them out.
+- **Select the whole chat** with **☑**, the tab under ✂ at the right edge of the tab: it ticks every
+  part of every message of the conversation — your prompts as well as the replies. ChatGPT keeps only
+  the messages near the screen in the page, so ☑ first asks ChatGPT for the chat's list of messages,
+  then scrolls the tab through the whole chat until it has met every message on that list (older
+  history loads on the way), then puts you back where you were reading; keep the tab in front while
+  it does, as the browser draws nothing in a hidden tab. When ChatGPT is slow to draw a stretch of
+  the chat, as on a busy computer, ☑ waits for it, and goes through the chat again, waiting longer,
+  for any message it missed; a message it still could not reach is left out and the toast says how
+  many were. When the list cannot be read, ☑ ticks what the scroll reached and says it could not
+  check the chat. Untick what you want to leave out, or press **Clear**; **Send to editor** sends one
+  block per message, in the order of the conversation, and scrolls through the chat again for ticked
+  messages that are no longer near the screen. ☑ is there whenever the part checkboxes are.
+- A tick stays with its part when you scroll it far away and back, when a reply that is still being
+  written grows, and when a long code block shows other lines of its code. A ticked part that now
+  says something else loses its tick. A ticked message that is no longer in the conversation (a
+  regenerated reply, say) is left out, and so is a ticked part that **Send to editor** finds changed;
+  the toast says how many were. A ticked message ChatGPT still has but the scroll could not reach, or
+  one that could not be read, is counted apart.
+  Ticks belong to the chat's address: when it changes — another chat, or a new chat getting its
+  address after its first reply — they are dropped.
 - Blocks arrive in the order of the conversation, even when one selection spans several messages.
 - A small toast reports what happened: how many clips were sent, and anything that needs a look —
   messages that could not be read, images that could not be fetched (their links are kept), images
   from other sites that need the permission in **Settings**, and code blocks longer than their box
   (see [Known limits](#known-limits)).
-- **✂** at the right edge of the tab hides every clipping tool there — the boxes, **Clip**, **Send
-  to editor** — so you can read a reply without them, and shows them again. It acts on that tab
+- **✂** at the right edge of the tab hides every clipping tool there — the boxes, **☑**, **Clip**,
+  **Send to editor** — so you can read a reply without them, and shows them again. It acts on that tab
   alone and is not remembered. To have tabs start without the tools, turn off **Clipping tools in
   ChatGPT tabs** in the editor's **Settings**; ✂ then shows them in a tab for as long as you need
   them.
@@ -165,9 +190,11 @@ open tabs** drawer offers a **Reload tab** button for it.
   becomes a new block at the end. PNG, JPEG, GIF, WebP, AVIF, BMP, ICO and SVG are accepted, up to
   8 MiB each, the same limit a clipped picture has.
 - **Picture size:** hover a picture or SVG drawing and drag the handle on its bottom right corner;
-  it shows the width as you drag, as a share of the column. While the handle has focus, **←** / **→**
-  change the width 5% at a time; double-clicking it gives the picture its natural size back. The
-  width is written into the block's source, so it is saved, printed and exported with it (see
+  it shows the width as you drag, as a share of the column (for a picture that is a part of a card's
+  row by itself, linked or not, such as an icon beside text, a share of the row). While the handle has
+  focus, **←** / **→** change the width the block's source gives it 5% at a time; double-clicking it
+  gives the picture its natural size back. The width is written into the block's source, so it is
+  saved, printed and exported with it (see
   [Writing math and SVG](#writing-math-and-svg)). A drawing written as a bare `<svg …>` becomes an
   ```` ```svg ```` fence the first time it is resized.
 - **▾** collapses a long block to its first few lines, fading out, so you can scroll past it; **▸**
@@ -220,8 +247,9 @@ open tabs** drawer offers a **Reload tab** button for it.
 | --- | --- |
 | `$x$` or `\(x\)` | inline math |
 | `$$x$$` or `\[x\]` | display math (`\[…\]` works on its own lines and inside a paragraph, the way ChatGPT writes it) |
-| a ```` ```svg ```` fence, or any fence or raw block holding an `<svg …>` document | the drawing as a picture, with its source in a collapsed **SVG source** |
-| `![alt](picture){width=40%}`, or ```` ```svg {width=40%} ```` | the picture or drawing at 40% of the column's width (1% to 100%; the corner handle writes this for you) |
+| a ```` ```svg ```` fence, or any fence or raw block holding an `<svg …>` document | the drawing as a picture, with its source in a collapsed **SVG source** (in a card's row, the picture alone) |
+| `![alt](picture){width=40%}`, or ```` ```svg {width=40%} ```` | the picture or drawing at 40% of the column's width, or of the row's when it is a part of a card's row by itself (1% to 100%; the corner handle writes this for you) |
+| `::: {.box .border}` … `:::` (a Pandoc fenced div; nest them, an outer fence may be longer) | a part of a card: `.card`, `.grid` with `columns=N` (1 to 12), `.box`, or `.row` (its parts side by side), dressed with `.border`, `.surface` (shaded), `.center`, or `fill="#rrggbb"` and `.dark` (light ink on a dark paint); a card also takes `width=NN%`, which its corner handle writes; any other div is just its contents |
 | anything else | Markdown: headings, lists, tables, code fences, links, images |
 
 An SVG's scripts never run and its styles never leak into the page. An SVG that paints in
@@ -265,9 +293,19 @@ The LaTeX export and **Copy as LaTeX** write what pdfLaTeX compiles as it is: an
 - Headings keep their ranks as unnumbered `\section*`, `\subsection*` and so on; lists, quotes, code
   (`alltt`), tables (`tabularx` + `booktabs`), links (`\href`), bold, italic and strikethrough
   carry over. Blocks side by side become a row of top-aligned minipages; a whole group beside
-  something is one of them, holding its own rows.
+  something is one of them, holding its own rows. A card's framed, shaded and painted boxes, and a
+  card with a width, become `tcolorbox` boxes that break across pages, so a long card goes on over
+  the page; a grid becomes rows of equal minipages, a row one line of them. Only a box on the page
+  itself breaks: one inside another box, or in a column of a grid or row, is kept on one page, and a
+  part taller than a page is cut off at its foot. A list item that starts with a box, centred text
+  or columns, also inside a plain card or another div around them, has its marker level with their
+  first line, and the page does not break between the
+  two, except for an item just after a heading, which a box short of room can leave behind with its
+  marker at the foot of the page. A block with a card copied as LaTeX needs
+  `tcolorbox` with its `skins` and `breakable` libraries in your preamble.
 - A picture becomes `\includegraphics` at the width it has in the editor: its `{width=NN%}`, or its
-  natural size, at most the text width. PNG and JPEG pictures keep their bytes; an SVG drawing is
+  natural size, at most the text width (in a card, the width of its column; a row's own picture takes
+  its share of the row, at most its part of it). PNG and JPEG pictures keep their bytes; an SVG drawing is
   drawn into a PNG three times finer than its size on screen, any other picture into a PNG of its
   own size. A picture on the web, not embedded, becomes a link.
 - Characters pdfLaTeX has a form for are kept or written as the command that draws them (`α` in a
@@ -278,6 +316,12 @@ The LaTeX export and **Copy as LaTeX** write what pdfLaTeX compiles as it is: an
 
 Everything stays in your browser, in `chrome.storage.local`. The extension has no server of its
 own and sends your clips nowhere.
+
+To check that it reached every message of a chat (☑, and **Send to editor** for ticked messages out of the page), the
+content script asks `chatgpt.com` for the list of messages of the chat open in that tab, as
+ChatGPT's own page does: `/api/auth/session` for the tab's signed-in session, then
+`/backend-api/conversation/<id>` with the access token from it. The token is used for that one
+request and kept nowhere; nothing of it, or of the list, leaves the tab.
 
 | Permission | Why |
 | --- | --- |
@@ -310,9 +354,21 @@ Markdown and LaTeX exports (the ZIP's picture files checked byte for byte and by
 file under a dark and a light OS), ChatGPT diagrams (label ink measured in the drawn picture against
 what it sits on, in Light, in Night and in print, also for an older clip that still has the colour
 baked in), the part checkboxes, the ✂ handle and the setting that starts tabs without the tools,
-and a classic reply beside one in ChatGPT's newer block layout (a
-box per block in both, the select-all box of a reply, and display formulas of both arriving as
-display math).
+a classic reply beside one in ChatGPT's newer block layout (a
+box per block in both, the select-all box of a reply, **☑** ticking the whole chat with a turn far
+off the screen and sending all four messages in order, and display formulas of both arriving as
+display math), a long chat that keeps only the turns in view in the page and puts them in 400 ms
+after a scroll, and 2.5 s after it while **☑** walks it (**☑** reading ChatGPT's list of the chat, with its
+access token checked, ticking every part of all ten turns and putting the reader back, ticks kept on
+a turn drawn anew, **Send to editor** reading the ticked turns out of the page and sending all twenty
+messages in order, and the drawer listing what the page holds without scrolling the chat), and a reply laid out as a card (its boxes side by side, its arrows small pictures, its
+painted box painted and its link in the paint's ink, a row's text wrapping beside its icons, a box
+outside the card spaced from the paragraph after it, in Light, in Night and on a page printed without
+backgrounds, a row's icon resized with its corner handle as a share of the row, a very wide picture in
+a row kept inside it alone and in a line of text, a linked picture and a drawing at their share of a
+row with the drawing's source kept out of it, the arrow keys stepping a squeezed picture from the
+share its source gives it, and the whole card resized with its corner handle,
+the exported file drawing it at the same width).
 Screenshots, PDFs, downloads and the browser profile go to the directory named in
 `CDE_E2E_ARTIFACTS` (the script sets `$PWD/e2e-artifacts`); the suite fails if it is unset.
 
@@ -341,8 +397,14 @@ src/background.ts              service worker: stores clips, opens and focuses t
                                fetches other-site images once their permission is granted
 src/capture/domToMarkdown.ts   ChatGPT's rendered DOM (whole message or a selection) -> Markdown
 src/capture/content.ts         the in-page overlay: selection button, hover button, part checkboxes and their bar,
-                               the ✂ handle that hides them, toasts, image inlining, conversation listing
-src/render/markdown.ts         Markdown + math + SVG -> sanitized HTML (markdown-it, KaTeX, DOMPurify), and picture widths
+                               the ☑ tab that ticks the whole chat, the ✂ handle that hides them, toasts,
+                               image inlining, conversation listing
+src/capture/threadWalk.ts      scrolls a ChatGPT thread that keeps only the turns near the screen through every
+                               message, again for messages of ChatGPT's list it missed, and back to where the
+                               reader was
+src/capture/chatData.ts        ChatGPT's own list of the messages of the open chat, and their order
+src/render/markdown.ts         Markdown + math + SVG + cards (fenced divs) -> sanitized HTML (markdown-it, KaTeX,
+                               DOMPurify), and picture widths
 src/render/split.ts            one block's Markdown cut into smaller pieces at its headings, parts or list items
 src/render/document.ts         one whole document as HTML, the shape print and export share
 src/render/latex.ts            a document or one block as LaTeX for pdfLaTeX, from the same parse as the HTML
@@ -380,13 +442,18 @@ static/document.css            the look of a rendered document: screen and print
                                light and night palettes, and the one place `color-scheme` is set
 test/domToMarkdown.test.ts     capture: every DOM shape, selections, escaping
 test/fixtures/chatgpt-*.html   synthetic ChatGPT markup (2025, 2026, 2026-10 and the 2026-12 block layout) for those tests
-test/render.test.ts            rendering: math delimiters, SVG handling, picture sizes, sanitizing, document HTML
+test/render.test.ts            rendering: math delimiters, SVG handling, picture sizes, sanitizing, cards, document HTML
 test/split.test.ts             splitting: where it cuts and never cuts, list numbers, shared link definitions
-test/latex.test.ts             LaTeX: escaping, characters, math, code, tables, pictures, rows, the whole document
+test/latex.test.ts             LaTeX: escaping, characters, math, code, tables, pictures, cards, rows, the whole document
 test/transfer.test.ts          export/import: HTML and ZIP round trips, the Markdown file, the LaTeX ZIP, file names,
                                merging, error messages
-test/content.test.ts           the content script's own logic: overlay lifecycle, image inlining, toasts,
-                               and the messages it has to skip
+test/content.test.ts           the content script's own logic: overlay lifecycle, image inlining, toasts, ticks
+                               that outlast a message leaving the page, and the messages it has to skip
+test/threadWalk.test.ts        scrolling a thread that keeps only the turns near the screen: order, turns put in late,
+                               history loading, steps back, putting the reader back, giving up when nothing is drawn,
+                               no end comes or it loses its place, and walking again until ChatGPT's list is met
+test/chatData.test.ts          reading ChatGPT's list of a chat: the chat's address, which messages the page draws,
+                               the branch on screen, the token's one request, and putting walks back in order
 test/background.test.ts        the service worker: storing clips, opening and focusing one editor tab
 test/editor.test.ts            the store: documents, blocks, groups, rows, splitting, saving, the clip inbox
 test/history.test.ts           undo and redo of every kind of change in random order, the history's limits, stored shortcuts
@@ -394,10 +461,11 @@ test/editorPage.test.ts        the shipped editor.html driven end to end against
 test/roundtrip.test.ts         page -> Markdown -> HTML -> exported file -> workspace, in one chain
 test/manifest.test.ts          the shipped manifest against the pattern and page name the code uses
 test/theme.test.ts             the theme module, and the stylesheets that have to agree with it
-e2e/clipEditor.e2e.ts          the nine end-to-end stories, driven in a real browser
-e2e/chatPages.ts               the four fake chatgpt.com pages (legacy, 2026-10, a dark-theme diagram reply, and a
-                               classic reply beside a block-layout one)
-                               the suite serves, and the pictures they load
+e2e/clipEditor.e2e.ts          the eleven end-to-end stories, driven in a real browser
+e2e/chatPages.ts               the six fake chatgpt.com pages (legacy, 2026-10, a dark-theme diagram reply, a
+                               classic reply beside a block-layout one, a reply laid out as a card, and a long
+                               chat that keeps only the turns in view in the page) the suite serves, and the
+                               pictures they load
 e2e/extensionRun.ts            starts dist/ in Playwright's Chromium and answers every request from memory
 e2e/paths.ts                   every path the suite writes to, from CDE_E2E_ARTIFACTS
 ```
@@ -412,6 +480,10 @@ e2e/paths.ts                   every path the suite writes to, from CDE_E2E_ARTI
 - A message part this version cannot convert — an image-only turn, a tool-activity unit, a shape
   ChatGPT has changed — is left out rather than failing the whole clip, and the toast and the
   drawer say how many were left out.
+- A card keeps what its parts say about layout and paint, not ChatGPT's exact spacing: gaps and
+  corners are the editor's own, a grid item spanning several columns takes one, and a box tinted
+  with a see-through or theme colour other than ChatGPT's shaded surface, or with a colour written
+  other than in hex or `rgb()` (a name such as `green`, `oklch()`, `color-mix()`), arrives unshaded.
 - ChatGPT's code viewer keeps only the lines around the part you can see, so a very long code block
   can be clipped incomplete. Nothing is invented to fill the gap, and the toast says which clips to
   check; ChatGPT's own **Copy** button gives the full code to paste into the block.
@@ -427,6 +499,15 @@ e2e/paths.ts                   every path the suite writes to, from CDE_E2E_ARTI
   becomes its plain text.
 - On a window too narrow to leave a gutter beside the replies, a reply's select-all box has no room
   and is not drawn; the part boxes and the **Clip** button still work there.
+- Reaching the whole of a long chat means scrolling the tab through it, which takes a few seconds (longer
+  when ChatGPT draws slowly) and needs the tab drawn: in a tab hidden behind
+  others, ☑ stops and says to bring the tab to the front. A text selection, and **Clip** on a
+  message, take only what ChatGPT has in the page.
+- The chat's list of messages comes from ChatGPT's own data, read as ChatGPT's page reads it in a
+  personal account. A page without a saved chat's address (a new chat before its first reply, a
+  temporary chat) has no list, and a chat in a team workspace may need the workspace's account,
+  which this version does not send; there ☑ ticks what the scroll reached and the toast says it could
+  not check the chat.
 
 ## Disclaimer
 

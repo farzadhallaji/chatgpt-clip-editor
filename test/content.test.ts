@@ -33,6 +33,66 @@ type Visibility = {
   live: boolean;
 };
 
+/** The chat the tests' page shows; its address is set before the content script loads. */
+const CHAT_ID = '0b9e2f4a-6c1d-4e8b-9f3a-2d7c5e1a8b60';
+const TEST_ACCESS_TOKEN = 'test-access-token';
+
+/**
+ * What the fake chatgpt.com answers when the content script asks for this chat's data (see
+ * src/capture/chatData.ts): its messages, or a failure. A test that has the script ask must say which;
+ * one that does not is failed by the asking.
+ */
+type ChatDataAnswer =
+  | { kind: 'messages'; shown: string[]; branch: string[] }
+  | { kind: 'status'; status: number }
+  | { kind: 'not asked for' };
+let chatData: ChatDataAnswer = { kind: 'not asked for' };
+const unexpectedChatDataRequests: string[] = [];
+
+/** The data of a chat whose branch on screen is `branch`, of which `shown` are drawn as messages. */
+function conversationData(input: { shown: string[]; branch: string[] }): Record<string, unknown> {
+  const mapping: Record<string, unknown> = { root: { id: 'root', message: null, parent: null, children: [] } };
+  let parent = 'root';
+  for (const id of input.branch) {
+    const drawn = input.shown.includes(id);
+    mapping[id] = {
+      id,
+      parent,
+      children: [],
+      message: {
+        id,
+        author: { role: 'assistant' },
+        recipient: 'all',
+        channel: drawn ? 'final' : 'commentary',
+        content: { content_type: 'text', parts: [`text of ${id}`] },
+        metadata: drawn ? {} : { is_thinking_preamble_message: true },
+      },
+    };
+    parent = id;
+  }
+  return { current_node: parent, mapping };
+}
+
+function answerChatData(url: string, init: { headers: Record<string, string> }): Promise<Response> {
+  if (url === `${location.origin}/api/auth/session`) {
+    return Promise.resolve(Response.json({ accessToken: TEST_ACCESS_TOKEN }));
+  }
+  if (url !== `${location.origin}/backend-api/conversation/${CHAT_ID}`) {
+    return Promise.reject(new Error(`the fake chatgpt.com has nothing at ${url}`));
+  }
+  if (init.headers.Authorization !== `Bearer ${TEST_ACCESS_TOKEN}`) {
+    return Promise.resolve(new Response('', { status: 401 }));
+  }
+  if (chatData.kind === 'messages') {
+    return Promise.resolve(Response.json(conversationData(chatData)));
+  }
+  if (chatData.kind === 'status') {
+    return Promise.resolve(new Response('', { status: chatData.status }));
+  }
+  unexpectedChatDataRequests.push(url);
+  return Promise.reject(new Error('this test does not have the content script ask for the chat data'));
+}
+
 const listeners: RuntimeListener[] = [];
 const storageListeners: StorageListener[] = [];
 const visibilities: Visibility[] = [];
@@ -66,6 +126,11 @@ vi.mock('../src/capture/domToMarkdown', () => ({
     const id = element.getAttribute('data-stub-id');
     return id === null ? 'stub-message-id' : id;
   },
+  messageIdsListedBy: (element: Element) => {
+    if (element.getAttribute('data-stub-throws') === 'id') return [];
+    const id = element.getAttribute('data-stub-id');
+    return [id === null ? 'stub-message-id' : id];
+  },
   messageToMarkdown: (element: Element, scope: unknown) => {
     if (element.getAttribute('data-stub-throws') === 'body') throw new Error('no body element found');
     const id = element.getAttribute('data-stub-id');
@@ -76,6 +141,11 @@ vi.mock('../src/capture/domToMarkdown', () => ({
 }));
 
 let content: typeof import('../src/capture/content');
+
+afterEach(() => {
+  chatData = { kind: 'not asked for' };
+  expect(unexpectedChatDataRequests.splice(0)).toEqual([]);
+});
 
 function overlayHost(): HTMLElement {
   const host = document.getElementById(HOST_ID);
@@ -157,6 +227,8 @@ beforeAll(async () => {
       },
     },
   });
+  vi.stubGlobal('fetch', answerChatData);
+  history.replaceState(null, '', `/c/${CHAT_ID}`);
   content = await import('../src/capture/content');
 });
 
@@ -436,6 +508,28 @@ describe('toast wording', () => {
     expect(content.unreadableVisualsText(2)).toBe('2 pictures could not be read and were left out.');
   });
 
+  it('names how many ticked parts have changed since they were ticked', () => {
+    expect(content.changedTickedText(1)).toBe('1 ticked part has changed since it was ticked and was left out.');
+    expect(content.changedTickedText(2)).toBe('2 ticked parts have changed since they were ticked and were left out.');
+  });
+
+  it('names how many ticked messages are no longer in the chat', () => {
+    expect(content.missingTickedText(1)).toBe('1 ticked message is no longer in this chat and was left out.');
+    expect(content.missingTickedText(3)).toBe('3 ticked messages are no longer in this chat and were left out.');
+  });
+
+  it("names how many messages of ChatGPT's list a walk could not reach, and why it could not check", () => {
+    expect(content.unreachedMessagesText(1)).toBe(
+      '1 message of this chat could not be reached in its page and was left out. Scroll to it and try again.',
+    );
+    expect(content.unreachedMessagesText(2)).toBe(
+      '2 messages of this chat could not be reached in its page and were left out. Scroll to them and try again.',
+    );
+    expect(content.unreadChatListText('ChatGPT answered HTTP 401 for this chat.')).toBe(
+      "Could not read this chat's list of messages from ChatGPT, so it could not be checked that every message was reached. ChatGPT answered HTTP 401 for this chat.",
+    );
+  });
+
   it('counts the parts the user has ticked', () => {
     expect(content.partsSelectedText(1)).toBe('1 part selected');
     expect(content.partsSelectedText(4)).toBe('4 parts selected');
@@ -634,12 +728,21 @@ describe('per-part checkboxes', () => {
     });
   }
 
+  /** Gives an element the one box a laid-out element has: jsdom lays nothing out. */
+  function laidOut(el: Element): void {
+    Object.defineProperty(el, 'getClientRects', {
+      configurable: true,
+      value: () => [el.getBoundingClientRect()],
+    });
+  }
+
   /** One message of the fake conversation, with `parts` parts laid out down the page. */
   function message(input: { id: string; top: number; left: number; parts: number }): Element {
     const el = document.createElement('div');
     el.setAttribute('data-stub-message', '');
     el.setAttribute('data-stub-id', input.id);
     el.setAttribute('data-stub-markdown', `markdown of ${input.id}`);
+    laidOut(el);
     for (let index = 0; index < input.parts; index++) {
       const part = document.createElement('p');
       part.setAttribute('data-stub-part', '');
@@ -725,12 +828,17 @@ describe('per-part checkboxes', () => {
     // Off first, so that the first-run settings below are a change of both, which also undoes
     // whatever a test did with the handle.
     settingsChanged({ newValue: { chatTools: false, partCheckboxes: false } });
-    for (const el of document.querySelectorAll('[data-stub-message]')) el.remove();
+    for (const el of document.querySelectorAll('[data-stub-message], [data-stub-scroller]')) el.remove();
     for (const toast of overlayRoot().querySelectorAll('.cde-toast')) toast.remove();
     sent.length = 0;
     conversions.length = 0;
     settingsChanged({ newValue: FIRST_RUN_SETTINGS });
   });
+
+  /** Has the fake chatgpt.com answer that this chat shows `ids`, all of them drawn as messages. */
+  function serveChat(ids: string[]): void {
+    chatData = { kind: 'messages', shown: ids, branch: ids };
+  }
 
   /** Nothing was ever written to the settings key, so the first-run decision is what applies. */
   it('draws a box beside every part of the messages near the screen, and none for the others', async () => {
@@ -922,7 +1030,8 @@ describe('per-part checkboxes', () => {
     ).toBe(true);
   });
 
-  it('drops a ticked part whose element ChatGPT has replaced', async () => {
+  /** The part after it takes its place, and its number: the tick must not pass to it. */
+  it('drops the tick of a part ChatGPT has taken out of its message', async () => {
     const near = message({ id: 'a-10', top: 100, left: 200, parts: 2 });
     await comeIntoView([near]);
     const boxes = await boxesFor(2);
@@ -937,6 +1046,282 @@ describe('per-part checkboxes', () => {
       expect(actionBar().hidden).toBe(true);
     });
     expect(partBoxes()).toHaveLength(1);
+    expect(partBoxes()[0]?.checked).toBe(false);
+  });
+
+  /** ChatGPT takes a turn scrolled far away out of the page, and draws it anew when it comes back. */
+  it('keeps the ticks of a message ChatGPT takes out of the page and puts back as new elements', async () => {
+    const first = message({ id: 'v-1', top: 100, left: 200, parts: 3 });
+    await comeIntoView([first]);
+    const boxes = await boxesFor(3);
+    tick(boxes[1] as HTMLInputElement);
+    tick(boxes[2] as HTMLInputElement);
+
+    first.remove();
+    await boxesFor(0);
+    // Out of the page, the message is still selected.
+    expect(overlayRoot().querySelector('.cde-action-count')?.textContent).toBe('2 parts selected');
+
+    const again = message({ id: 'v-1', top: 100, left: 200, parts: 3 });
+    await comeIntoView([again]);
+    const redrawn = await boxesFor(3);
+    expect(redrawn.map((box) => box.checked)).toEqual([false, true, true]);
+    expect(overlayRoot().querySelector('.cde-action-count')?.textContent).toBe('2 parts selected');
+  });
+
+  it('keeps the tick of a part whose text grows while the reply streams', async () => {
+    const streaming = message({ id: 'v-2', top: 100, left: 200, parts: 2 });
+    await comeIntoView([streaming]);
+    tick((await boxesFor(2))[1] as HTMLInputElement);
+
+    const last = streaming.querySelectorAll('[data-stub-part]')[1];
+    if (last === undefined) throw new Error('the message lost its second part');
+    last.textContent = `${String(last.textContent)} and more words`;
+    await comeIntoView([streaming]);
+
+    await vi.waitFor(() => {
+      expect(overlayRoot().querySelector('.cde-action-count')?.textContent).toBe('1 part selected');
+    });
+    // A refresh after the text grew still finds the tick.
+    last.append(' and still more');
+    await comeIntoView([streaming]);
+    await vi.waitFor(() => {
+      expect(partBoxes().map((box) => box.checked)).toEqual([false, true]);
+    });
+    actionButton('Send to editor').click();
+    await vi.waitFor(() => {
+      expect(conversions).toHaveLength(1);
+    });
+    expect((conversions[0]?.scope as { parts: Element[] }).parts).toEqual([last]);
+  });
+
+  it('keeps the ticks of two parts that trade places', async () => {
+    const reply = message({ id: 'v-3', top: 100, left: 200, parts: 3 });
+    await comeIntoView([reply]);
+    const boxes = await boxesFor(3);
+    tick(boxes[0] as HTMLInputElement);
+
+    const [one, two] = [...reply.querySelectorAll('[data-stub-part]')];
+    if (one === undefined || two === undefined) throw new Error('the message lost a part');
+    reply.insertBefore(two, one);
+    await comeIntoView([reply]);
+
+    // The ticked part is second now and keeps its box and tick; the one that took its place has none.
+    await vi.waitFor(() => {
+      expect(boxes.map((box) => box.checked)).toEqual([true, false, false]);
+    });
+    expect(overlayRoot().querySelector('.cde-action-count')?.textContent).toBe('1 part selected');
+    actionButton('Send to editor').click();
+    await vi.waitFor(() => {
+      expect(conversions).toHaveLength(1);
+    });
+    expect((conversions[0]?.scope as { parts: Element[] }).parts).toEqual([one]);
+  });
+
+  /** Two parts that say the same, as two equal formulas: the tick goes with the part, not to its twin. */
+  it('keeps a tick with its part when it trades places with a part that says the same', async () => {
+    const reply = message({ id: 'v-8', top: 100, left: 200, parts: 2 });
+    const [one, two] = [...reply.querySelectorAll('[data-stub-part]')];
+    if (one === undefined || two === undefined) throw new Error('the message lost a part');
+    one.textContent = 'x = 1';
+    two.textContent = 'x = 1';
+    await comeIntoView([reply]);
+    const boxes = await boxesFor(2);
+    tick(boxes[0] as HTMLInputElement);
+
+    reply.insertBefore(two, one);
+    await comeIntoView([reply]);
+
+    await vi.waitFor(() => {
+      expect(boxes.map((box) => box.checked)).toEqual([true, false]);
+    });
+    expect(overlayRoot().querySelector('.cde-action-count')?.textContent).toBe('1 part selected');
+    actionButton('Send to editor').click();
+    await vi.waitFor(() => {
+      expect(conversions).toHaveLength(1);
+    });
+    expect((conversions[0]?.scope as { parts: Element[] }).parts).toEqual([one]);
+  });
+
+  /** A reply being written grows while the reader is elsewhere: its ticked part is still the one to send. */
+  it('sends a ticked part that grew while its message was away from the screen', async () => {
+    const away = message({ id: 'v-9', top: 100, left: 200, parts: 2 });
+    await comeIntoView([away]);
+    tick((await boxesFor(2))[1] as HTMLInputElement);
+
+    const visibility = await liveVisibility();
+    visibility.callback([{ target: away, isIntersecting: false }]);
+    await boxesFor(0);
+    const last = away.querySelectorAll('[data-stub-part]')[1];
+    if (last === undefined) throw new Error('the message lost its second part');
+    last.append(' and the rest of the answer');
+    actionButton('Send to editor').click();
+    await vi.waitFor(() => {
+      expect(sent).toHaveLength(1);
+    });
+    expect((conversions[0]?.scope as { parts: Element[] }).parts).toEqual([last]);
+    expect(toastTexts().some((text) => text !== null && text.includes('changed'))).toBe(false);
+  });
+
+  /** Off the screen a message is not looked at again until Send reads it, so the read itself must check. */
+  it('does not send the part that took the place of a ticked one in a message away from the screen', async () => {
+    const away = message({ id: 'v-6', top: 100, left: 200, parts: 2 });
+    const near = message({ id: 'v-7', top: 300, left: 200, parts: 1 });
+    await comeIntoView([away, near]);
+    const boxes = await boxesFor(3);
+    tick(boxes[0] as HTMLInputElement);
+    tick(boxes[2] as HTMLInputElement);
+
+    const visibility = await liveVisibility();
+    visibility.callback([{ target: away, isIntersecting: false }]);
+    await boxesFor(1);
+    away.querySelector('[data-stub-part]')?.remove();
+    actionButton('Send to editor').click();
+    await vi.waitFor(() => {
+      expect(sent).toHaveLength(1);
+    });
+    expect(
+      conversions.map((call) => [call.messageId, (call.scope as { parts: Element[] }).parts.map((part) => part.textContent)]),
+    ).toEqual([['v-7', ['v-7 part 0']]]);
+    expect(toastTexts()).toContain('1 ticked part has changed since it was ticked and was left out.');
+  });
+
+  it('ticks every box of a reply with its select-all box, also while the reply is still growing', async () => {
+    const reply = message({ id: 'z-1', top: 100, left: 200, parts: 2 });
+    await comeIntoView([reply]);
+    await boxesFor(2);
+    const last = reply.querySelectorAll('[data-stub-part]')[1];
+    if (last === undefined) throw new Error('the reply lost its second part');
+    // The reply grows and gets a new paragraph, and the select-all box is pressed before the boxes
+    // are drawn again.
+    last.append(' and more words');
+    const added = document.createElement('p');
+    added.setAttribute('data-stub-part', '');
+    added.textContent = 'z-1 part 2';
+    withRect(added, { left: 200, top: 180, width: 500, height: 30 });
+    reply.append(added);
+    responseBoxFor(1)[0]?.click();
+    expect(partBoxes().map((box) => box.checked)).toEqual([true, true, true]);
+    expect(responseBoxFor(1)[0]?.checked).toBe(true);
+    expect(overlayRoot().querySelector('.cde-action-count')?.textContent).toBe('3 parts selected');
+
+    last.append(' and still more');
+    await comeIntoView([reply]);
+    await vi.waitFor(() => {
+      expect(partBoxes().map((box) => box.checked)).toEqual([true, true, true]);
+    });
+    expect(overlayRoot().querySelector('.cde-action-count')?.textContent).toBe('3 parts selected');
+    actionButton('Send to editor').click();
+    await vi.waitFor(() => {
+      expect(conversions).toHaveLength(1);
+    });
+    expect((conversions[0]?.scope as { parts: Element[] }).parts).toHaveLength(3);
+  });
+
+  /** A regenerated reply is a new message: the ticks of the one it replaced have nothing to send. */
+  it('sends the ticks it can still find, and says how many ticked messages are gone', async () => {
+    chatData = { kind: 'messages', shown: ['v-5'], branch: ['v-5'] };
+    const gone = message({ id: 'v-4', top: 100, left: 200, parts: 2 });
+    const kept = message({ id: 'v-5', top: 300, left: 200, parts: 2 });
+    await comeIntoView([gone, kept]);
+    const boxes = await boxesFor(4);
+    tick(boxes[0] as HTMLInputElement);
+    tick(boxes[3] as HTMLInputElement);
+
+    gone.remove();
+    await boxesFor(2);
+    actionButton('Send to editor').click();
+    await vi.waitFor(() => {
+      expect(sent).toHaveLength(1);
+    });
+    expect(
+      conversions.map((call) => [call.messageId, (call.scope as { parts: Element[] }).parts.map((part) => part.textContent)]),
+    ).toEqual([['v-5', ['v-5 part 1']]]);
+    expect(toastTexts()).toContain('1 ticked message is no longer in this chat and was left out.');
+  });
+
+  it('keeps the tick of a part holding a code viewer when its turn is drawn anew showing other lines of the code', async () => {
+    const codeMessage = (lines: string): Element => {
+      const el = message({ id: 'v-10', top: 100, left: 200, parts: 2 });
+      const part = el.querySelectorAll('[data-stub-part]')[1];
+      if (part === undefined) throw new Error('the message has no second part');
+      // ChatGPT's code viewer holds only the lines around what can be seen.
+      const viewer = document.createElement('div');
+      viewer.className = 'cm-scroller';
+      viewer.textContent = lines;
+      part.append(viewer);
+      return el;
+    };
+    const first = codeMessage('line 1 line 2 line 3');
+    await comeIntoView([first]);
+    tick((await boxesFor(2))[1] as HTMLInputElement);
+
+    first.remove();
+    await boxesFor(0);
+    const again = codeMessage('line 40 line 41 line 42');
+    await comeIntoView([again]);
+    const redrawn = await boxesFor(2);
+    expect(redrawn.map((box) => box.checked)).toEqual([false, true]);
+    expect(overlayRoot().querySelector('.cde-action-count')?.textContent).toBe('1 part selected');
+  });
+
+  it('says a ticked message it can no longer read could not be read, rather than that its parts changed', async () => {
+    const unreadable = message({ id: 'v-11', top: 100, left: 200, parts: 2 });
+    const kept = message({ id: 'v-12', top: 300, left: 200, parts: 2 });
+    await comeIntoView([unreadable, kept]);
+    const boxes = await boxesFor(4);
+    tick(boxes[0] as HTMLInputElement);
+    tick(boxes[3] as HTMLInputElement);
+
+    unreadable.setAttribute('data-stub-throws', 'parts');
+    actionButton('Send to editor').click();
+    await vi.waitFor(() => {
+      expect(sent).toHaveLength(1);
+    });
+    expect(conversions.map((call) => call.messageId)).toEqual(['v-12']);
+    expect(toastTexts()).toContain(content.skippedMessagesText(1));
+    expect(toastTexts()).not.toContain(content.changedTickedText(2));
+  });
+
+  /** v-6 is on the branch on screen, though ChatGPT's data does not have it as a message the page draws. */
+  it('says a ticked message still on the branch of ChatGPT\'s data was not reached, rather than gone', async () => {
+    chatData = { kind: 'messages', shown: ['v-7'], branch: ['v-6', 'v-7'] };
+    const unreached = message({ id: 'v-6', top: 100, left: 200, parts: 2 });
+    const kept = message({ id: 'v-7', top: 300, left: 200, parts: 2 });
+    await comeIntoView([unreached, kept]);
+    const boxes = await boxesFor(4);
+    tick(boxes[0] as HTMLInputElement);
+    tick(boxes[3] as HTMLInputElement);
+
+    unreached.remove();
+    await boxesFor(2);
+    actionButton('Send to editor').click();
+    await vi.waitFor(() => {
+      expect(sent).toHaveLength(1);
+    });
+    expect(conversions.map((call) => call.messageId)).toEqual(['v-7']);
+    expect(toastTexts()).toContain(content.unreachedMessagesText(1));
+    expect(toastTexts()).not.toContain('1 ticked message is no longer in this chat and was left out.');
+  });
+
+  it("sends the ticks it can find and says it could not check the rest when ChatGPT's list cannot be read", async () => {
+    chatData = { kind: 'status', status: 500 };
+    const gone = message({ id: 'v-8', top: 100, left: 200, parts: 2 });
+    const kept = message({ id: 'v-9', top: 300, left: 200, parts: 2 });
+    await comeIntoView([gone, kept]);
+    const boxes = await boxesFor(4);
+    tick(boxes[0] as HTMLInputElement);
+    tick(boxes[3] as HTMLInputElement);
+
+    gone.remove();
+    await boxesFor(2);
+    actionButton('Send to editor').click();
+    await vi.waitFor(() => {
+      expect(sent).toHaveLength(1);
+    });
+    expect(conversions.map((call) => call.messageId)).toEqual(['v-9']);
+    expect(toastTexts()).toContain('1 ticked message is no longer in this chat and was left out.');
+    expect(toastTexts()).toContain(content.unreadChatListText('ChatGPT answered HTTP 500 for this chat.'));
   });
 
   it('outlines the part the pointer is on, over the part’s own box', async () => {
@@ -1145,6 +1530,425 @@ describe('per-part checkboxes', () => {
     ]);
     box.dispatchEvent(new Event('pointerleave'));
     expect(outline.hidden).toBe(true);
+  });
+
+  function chatSelectButton(): HTMLButtonElement {
+    const button = overlayRoot().querySelector<HTMLButtonElement>('button.cde-chat-select');
+    if (button === null) throw new Error('the overlay has no whole-chat button');
+    return button;
+  }
+
+  /** Height of the view of a chat that scrolls, in pixels. */
+  const CHAT_VIEW_HEIGHT = 1000;
+
+  /**
+   * A chat that scrolls in its own box and, as ChatGPT does, keeps only the messages in view in the
+   * page: each `messageHeight` tall, with `partsEach` parts, put back as new elements on the frame
+   * after a scroll. It opens at the bottom. `grow` adds words to a part, as a reply being written
+   * does, whether its message is in the page or not. The `hidden` messages stay in the scroller with
+   * no box at all, as a chat seen before that ChatGPT keeps in the page. `drawLate` has a message left
+   * out of the page until the view has gone past it, as ChatGPT on a busy machine can be late with one.
+   */
+  function scrollingChat(input: { ids: string[]; partsEach: number; messageHeight: number; hidden: string[] }): {
+    scroller: HTMLElement;
+    grow: (part: { id: string; index: number; words: string }) => void;
+    drawLate: (id: string) => void;
+  } {
+    const scroller = document.createElement('div');
+    scroller.setAttribute('data-stub-scroller', '');
+    scroller.style.overflowY = 'auto';
+    document.body.append(scroller);
+    const total = input.ids.length * input.messageHeight;
+    let position = total - CHAT_VIEW_HEIGHT;
+    const mounted = new Map<string, Element>();
+    const texts = new Map<string, string>();
+    const textKey = (id: string, index: number): string => `${id}:${String(index)}`;
+    for (const id of input.ids) {
+      for (let index = 0; index < input.partsEach; index++) {
+        texts.set(textKey(id, index), `${id} part ${index}`);
+      }
+    }
+    const box = (top: number, height: number) => ({
+      left: 200,
+      top,
+      width: 500,
+      height,
+      right: 700,
+      bottom: top + height,
+    });
+    const build = (id: string, at: number): Element => {
+      const el = document.createElement('div');
+      el.setAttribute('data-stub-message', '');
+      el.setAttribute('data-stub-id', id);
+      el.setAttribute('data-stub-markdown', `markdown of ${id}`);
+      Object.defineProperty(el, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => box(at * input.messageHeight - position, input.messageHeight),
+      });
+      laidOut(el);
+      for (let index = 0; index < input.partsEach; index++) {
+        const part = document.createElement('p');
+        part.setAttribute('data-stub-part', '');
+        const text = texts.get(textKey(id, index));
+        if (text === undefined) throw new Error(`the chat has no text for ${id} part ${index}`);
+        part.textContent = text;
+        Object.defineProperty(part, 'getBoundingClientRect', {
+          configurable: true,
+          value: () => box(at * input.messageHeight - position + index * 40, 30),
+        });
+        laidOut(part);
+        el.append(part);
+      }
+      return el;
+    };
+    const hiddenMessages = input.hidden.map((id) => {
+      const el = document.createElement('div');
+      el.setAttribute('data-stub-message', '');
+      el.setAttribute('data-stub-id', id);
+      Object.defineProperty(el, 'getClientRects', { configurable: true, value: () => [] });
+      for (let index = 0; index < input.partsEach; index++) {
+        const part = document.createElement('p');
+        part.setAttribute('data-stub-part', '');
+        part.textContent = `${id} part ${index}`;
+        el.append(part);
+      }
+      return el;
+    });
+    const late = new Set<string>();
+    const render = (): void => {
+      const keep: Element[] = [...hiddenMessages];
+      for (const [at, id] of input.ids.entries()) {
+        const top = at * input.messageHeight;
+        if (late.has(id) && position >= top + input.messageHeight) {
+          late.delete(id);
+        }
+        if (late.has(id) || top + input.messageHeight <= position || top >= position + CHAT_VIEW_HEIGHT) {
+          mounted.delete(id);
+          continue;
+        }
+        const existing = mounted.get(id);
+        const el = existing === undefined ? build(id, at) : existing;
+        mounted.set(id, el);
+        keep.push(el);
+      }
+      scroller.replaceChildren(...keep);
+    };
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => total });
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => CHAT_VIEW_HEIGHT });
+    Object.defineProperty(scroller, 'getBoundingClientRect', { configurable: true, value: () => box(0, CHAT_VIEW_HEIGHT) });
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => position,
+      set: (value: number) => {
+        position = Math.min(Math.max(value, 0), total - CHAT_VIEW_HEIGHT);
+        requestAnimationFrame(render);
+      },
+    });
+    render();
+    const grow = (part: { id: string; index: number; words: string }): void => {
+      const key = textKey(part.id, part.index);
+      const text = texts.get(key);
+      if (text === undefined) throw new Error(`the chat has no ${key}`);
+      texts.set(key, text + part.words);
+      const shown = mounted.get(part.id)?.querySelectorAll('[data-stub-part]')[part.index];
+      if (shown !== undefined) shown.append(part.words);
+    };
+    const drawLate = (id: string): void => {
+      late.add(id);
+    };
+    return { scroller, grow, drawLate };
+  }
+
+  /** Reading the whole chat is ☑'s alone: the editor's drawer lists what the page holds, at once, as it always did. */
+  it("lists for the editor only the messages in the page, neither scrolling the chat nor asking ChatGPT for its list", async () => {
+    const { scroller } = scrollingChat({ ids: ['d-1', 'd-2', 'd-3', 'd-4', 'd-5'], partsEach: 2, messageHeight: 900, hidden: [] });
+    const start = scroller.scrollTop;
+    const listen = listeners[0];
+    if (listen === undefined) throw new Error('the content script registered no message listener');
+
+    const answered = await new Promise<ListMessagesResponse>((resolve) => {
+      listen({ type: 'listMessages' }, {} as chrome.runtime.MessageSender, resolve);
+    });
+
+    if (!answered.ok) throw new Error(answered.error);
+    expect(answered.messages.map((listed) => listed.messageId)).toEqual(['d-4', 'd-5']);
+    expect(answered.skipped).toBe(0);
+    expect(scroller.scrollTop).toBe(start);
+    expect(toastTexts()).toEqual([]);
+  });
+
+  /** A walk waits at the end of the chat for a late last turn, so it takes a few seconds here. */
+  const WALK_MS = 15_000;
+
+  it('walks a chat ChatGPT keeps partly in the page with ☑, with Clear and ✂ waiting until it is done', async () => {
+    const ids = ['s-1', 's-2', 's-3', 's-4', 's-5', 's-6'];
+    serveChat(ids);
+    const { scroller } = scrollingChat({ ids, partsEach: 2, messageHeight: 900, hidden: [] });
+    const start = scroller.scrollTop;
+    await liveVisibility();
+    expect(document.querySelectorAll('[data-stub-message]')).toHaveLength(2);
+
+    chatSelectButton().click();
+    expect(chatSelectButton().disabled).toBe(true);
+    expect(actionButton('Clear').disabled).toBe(true);
+    expect(toolsHandle().disabled).toBe(true);
+    await vi.waitFor(
+      () => {
+        expect(chatSelectButton().disabled).toBe(false);
+      },
+      { timeout: WALK_MS },
+    );
+    expect(actionButton('Clear').disabled).toBe(false);
+    expect(toolsHandle().disabled).toBe(false);
+    expect(overlayRoot().querySelector('.cde-action-count')?.textContent).toBe('12 parts selected');
+    expect(scroller.scrollTop).toBe(start);
+  }, WALK_MS);
+
+  it('drops what ☑ ticked when the boxes are switched off in Settings while it walks the chat', async () => {
+    serveChat(['t-1', 't-2', 't-3', 't-4', 't-5']);
+    scrollingChat({ ids: ['t-1', 't-2', 't-3', 't-4', 't-5'], partsEach: 2, messageHeight: 900, hidden: [] });
+    await liveVisibility();
+    chatSelectButton().click();
+    settingsChanged({ newValue: { chatTools: true, partCheckboxes: false } });
+    await vi.waitFor(
+      () => {
+        expect(toolsHandle().disabled).toBe(false);
+      },
+      { timeout: WALK_MS },
+    );
+    expect(actionBar().hidden).toBe(true);
+
+    settingsChanged({ newValue: { chatTools: true, partCheckboxes: true } });
+    await liveVisibility();
+    await vi.waitFor(() => {
+      expect(chatSelectButton().hidden).toBe(false);
+    });
+    expect(actionBar().hidden).toBe(true);
+  }, WALK_MS);
+
+  it('leaves a chat ChatGPT keeps hidden in the page out when ☑ walks the one on screen', async () => {
+    serveChat(['k-1', 'k-2', 'k-3', 'k-4']);
+    scrollingChat({ ids: ['k-1', 'k-2', 'k-3', 'k-4'], partsEach: 2, messageHeight: 900, hidden: ['old-1'] });
+    await liveVisibility();
+    chatSelectButton().click();
+    await vi.waitFor(
+      () => {
+        expect(chatSelectButton().disabled).toBe(false);
+      },
+      { timeout: WALK_MS },
+    );
+    expect(overlayRoot().querySelector('.cde-action-count')?.textContent).toBe('8 parts selected');
+  }, WALK_MS);
+
+  it('ticks every part with ☑ while a reply at the bottom is still being written', async () => {
+    const ids = ['g-1', 'g-2', 'g-3', 'g-4', 'g-5'];
+    serveChat(ids);
+    const chat = scrollingChat({ ids, partsEach: 2, messageHeight: 900, hidden: [] });
+    await liveVisibility();
+    const writing = setInterval(() => {
+      chat.grow({ id: 'g-5', index: 1, words: ' more' });
+    }, 40);
+    try {
+      chatSelectButton().click();
+      await vi.waitFor(
+        () => {
+          expect(chatSelectButton().disabled).toBe(false);
+        },
+        { timeout: WALK_MS },
+      );
+    } finally {
+      clearInterval(writing);
+    }
+    expect(overlayRoot().querySelector('.cde-action-count')?.textContent).toBe('10 parts selected');
+  }, WALK_MS);
+
+  it('sends what was ticked when Send was pressed, though the boxes are switched off while it walks', async () => {
+    const ids = ['w-1', 'w-2', 'w-3', 'w-4', 'w-5'];
+    serveChat(ids);
+    scrollingChat({ ids, partsEach: 2, messageHeight: 900, hidden: [] });
+    await liveVisibility();
+    chatSelectButton().click();
+    await vi.waitFor(
+      () => {
+        expect(overlayRoot().querySelector('.cde-action-count')?.textContent).toBe('10 parts selected');
+      },
+      { timeout: WALK_MS },
+    );
+    await vi.waitFor(
+      () => {
+        expect(chatSelectButton().disabled).toBe(false);
+      },
+      { timeout: WALK_MS },
+    );
+
+    actionButton('Send to editor').click();
+    settingsChanged({ newValue: { chatTools: true, partCheckboxes: false } });
+    await vi.waitFor(
+      () => {
+        expect(sent).toHaveLength(1);
+      },
+      { timeout: WALK_MS },
+    );
+    expect(conversions.map((call) => call.messageId)).toEqual(ids);
+  }, 2 * WALK_MS);
+
+  it('sends ticked messages in the order of the conversation, though ChatGPT drew one too late for the first walk', async () => {
+    const ids = ['o-1', 'o-2', 'o-3', 'o-4', 'o-5', 'o-6', 'o-7', 'o-8'];
+    serveChat(ids);
+    const chat = scrollingChat({ ids, partsEach: 2, messageHeight: 400, hidden: [] });
+    const bottom = chat.scroller.scrollTop;
+    chat.scroller.scrollTop = 0;
+    await vi.waitFor(() => {
+      expect([...document.querySelectorAll('[data-stub-message]')].map((el) => el.getAttribute('data-stub-id'))).toEqual([
+        'o-1',
+        'o-2',
+        'o-3',
+      ]);
+    });
+    await comeIntoView([...document.querySelectorAll('[data-stub-message]')]);
+    const boxes = await boxesFor(6);
+    tick(boxes[2] as HTMLInputElement);
+    tick(boxes[4] as HTMLInputElement);
+    chat.scroller.scrollTop = bottom;
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-stub-id="o-2"]')).toBeNull();
+    });
+
+    chat.drawLate('o-2');
+    actionButton('Send to editor').click();
+    await vi.waitFor(
+      () => {
+        expect(sent).toHaveLength(1);
+      },
+      { timeout: WALK_MS },
+    );
+    // The first walk met o-3, a later one o-2: the clips still go in the conversation's order.
+    expect(conversions.map((call) => call.messageId)).toEqual(['o-3', 'o-2']);
+    const request = sent[0] as { clips: { sequence: number; origin: { messageId: string } }[] };
+    expect(request.clips.map((clip) => [clip.origin.messageId, clip.sequence])).toEqual([
+      ['o-2', 0],
+      ['o-3', 1],
+    ]);
+    expect(toastTexts()).not.toContain(content.unreachedMessagesText(1));
+  }, WALK_MS);
+
+  it('ticks every part of the whole chat, also of a message far off the screen, and sends it all in order', async () => {
+    const near = message({ id: 'c-1', top: 100, left: 200, parts: 2 });
+    const far = message({ id: 'c-2', top: 3000, left: 200, parts: 3 });
+    serveChat(['c-1', 'c-2']);
+    await comeIntoView([near]);
+    await boxesFor(2);
+    expect(chatSelectButton().hidden).toBe(false);
+    expect(chatSelectButton().title).toBe('Select every part of the whole chat');
+
+    chatSelectButton().click();
+    // The far message has no boxes drawn, yet its three parts are in the count.
+    await vi.waitFor(() => {
+      expect(overlayRoot().querySelector('.cde-action-count')?.textContent).toBe('5 parts selected');
+    });
+    expect(partBoxes().map((box) => box.checked)).toEqual([true, true]);
+    expect(responseBoxFor(1).map((box) => box.checked)).toEqual([true]);
+
+    // Its boxes come ticked when it comes near the screen.
+    await comeIntoView([near, far]);
+    const boxes = await boxesFor(5);
+    expect(boxes.map((box) => box.checked)).toEqual([true, true, true, true, true]);
+    expect(responseBoxFor(2).map((box) => box.checked)).toEqual([true, true]);
+
+    actionButton('Send to editor').click();
+    await vi.waitFor(() => {
+      expect(sent).toHaveLength(1);
+    });
+    expect(
+      conversions.map((call) => [
+        call.messageId,
+        (call.scope as { parts: Element[] }).parts.map((part) => part.textContent),
+      ]),
+    ).toEqual([
+      ['c-1', ['c-1 part 0', 'c-1 part 1']],
+      ['c-2', ['c-2 part 0', 'c-2 part 1', 'c-2 part 2']],
+    ]);
+    await vi.waitFor(() => {
+      expect(actionBar().hidden).toBe(true);
+    });
+  });
+
+  it('leaves a message it cannot read out of the whole chat, and says so', async () => {
+    const readable = message({ id: 'c-3', top: 100, left: 200, parts: 2 });
+    const unreadable = message({ id: 'c-4', top: 3000, left: 200, parts: 2 });
+    unreadable.setAttribute('data-stub-throws', 'parts');
+    serveChat(['c-3', 'c-4']);
+    await comeIntoView([readable]);
+    await boxesFor(2);
+
+    chatSelectButton().click();
+    await vi.waitFor(() => {
+      expect(overlayRoot().querySelector('.cde-action-count')?.textContent).toBe('2 parts selected');
+    });
+    expect(toastTexts()).toContain('1 message could not be read and was left out.');
+  });
+
+  it('says so when the chat has nothing to select yet', async () => {
+    serveChat([]);
+    await liveVisibility();
+    chatSelectButton().click();
+    await vi.waitFor(() => {
+      expect(toastTexts()).toContain('This chat has nothing to select yet.');
+    });
+    expect(actionBar().hidden).toBe(true);
+  });
+
+  it("says how many messages of ChatGPT's list it could not reach in the page", async () => {
+    const near = message({ id: 'c-6', top: 100, left: 200, parts: 2 });
+    serveChat(['c-6', 'c-7']);
+    await comeIntoView([near]);
+    await boxesFor(2);
+
+    chatSelectButton().click();
+    await vi.waitFor(() => {
+      expect(toastTexts()).toContain(content.unreachedMessagesText(1));
+    });
+    expect(overlayRoot().querySelector('.cde-action-count')?.textContent).toBe('2 parts selected');
+  });
+
+  it("says how many messages of ChatGPT's list it could not reach, not that the chat is empty, when it reached none", async () => {
+    serveChat(['c-9']);
+    await liveVisibility();
+    chatSelectButton().click();
+    await vi.waitFor(() => {
+      expect(toastTexts()).toContain(content.unreachedMessagesText(1));
+    });
+    expect(toastTexts()).not.toContain('This chat has nothing to select yet.');
+  });
+
+  it("ticks what the page holds, and says it could not check the chat, when ChatGPT's list cannot be read", async () => {
+    const near = message({ id: 'c-8', top: 100, left: 200, parts: 2 });
+    chatData = { kind: 'status', status: 503 };
+    await comeIntoView([near]);
+    await boxesFor(2);
+
+    chatSelectButton().click();
+    await vi.waitFor(() => {
+      expect(toastTexts()).toContain(content.unreadChatListText('ChatGPT answered HTTP 503 for this chat.'));
+    });
+    expect(overlayRoot().querySelector('.cde-action-count')?.textContent).toBe('2 parts selected');
+  });
+
+  it('hides the whole-chat button with the boxes, by the setting and by the handle', async () => {
+    const near = message({ id: 'c-5', top: 100, left: 200, parts: 2 });
+    await comeIntoView([near]);
+    await boxesFor(2);
+    expect(chatSelectButton().hidden).toBe(false);
+
+    settingsChanged({ newValue: { chatTools: true, partCheckboxes: false } });
+    expect(chatSelectButton().hidden).toBe(true);
+    settingsChanged({ newValue: { chatTools: true, partCheckboxes: true } });
+    expect(chatSelectButton().hidden).toBe(false);
+
+    toolsHandle().click();
+    expect(chatSelectButton().hidden).toBe(true);
+    toolsHandle().click();
+    expect(chatSelectButton().hidden).toBe(false);
   });
 
   it('takes the select-all boxes away with the part boxes when the setting is turned off', async () => {

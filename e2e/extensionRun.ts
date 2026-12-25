@@ -6,9 +6,10 @@
  * fresh user data directory. The extension id comes from the URL of its service worker, which is the
  * background worker of `dist/`.
  *
- * Every http(s) request of the run is answered here: the four fake conversations are fulfilled
+ * Every http(s) request of the run is answered here: the six fake conversations are fulfilled
  * with the HTML from ./chatPages.ts (so the content script declared for `https://chatgpt.com/*`
- * really injects) and the pictures they load with the bytes listed there; anything else is aborted
+ * really injects), the pictures they load with the bytes listed there, and the requests for a chat's
+ * data with what `CHAT_DATA` lists, if they carry its access token; anything else is aborted
  * and recorded, which is how the suite can state that an exported file loads with no network at
  * all.
  */
@@ -17,7 +18,7 @@ import { chromium } from '@playwright/test';
 import type { BrowserContext, Page, Route, Worker } from '@playwright/test';
 import { mkdirSync, rmSync } from 'node:fs';
 import type { ChatPage } from './chatPages';
-import { LAYOUT_PAGE, LEGACY_PAGE, PAGE_ASSETS, UNIT_PAGE, WIDGET_PAGE } from './chatPages';
+import { CARD_PAGE, CHAT_DATA, LAYOUT_PAGE, LEGACY_PAGE, LONG_PAGE, PAGE_ASSETS, UNIT_PAGE, WIDGET_PAGE } from './chatPages';
 import { ARTIFACT_ROOT, DIST_DIR, DOWNLOAD_DIR, PROFILE_DIR } from './paths';
 
 export type ExtensionRun = {
@@ -26,9 +27,11 @@ export type ExtensionRun = {
   editorUrl: string;
   /** Every http(s) URL the run refused to let out to the network, in request order. */
   blockedRequests: string[];
+  /** Every request for a chat's data (see `CHAT_DATA`), in request order, and whether it carried the access token. */
+  chatDataRequests: { url: string; authorized: boolean }[];
 };
 
-const FAKE_PAGES: readonly ChatPage[] = [LEGACY_PAGE, UNIT_PAGE, WIDGET_PAGE, LAYOUT_PAGE];
+const FAKE_PAGES: readonly ChatPage[] = [LEGACY_PAGE, UNIT_PAGE, WIDGET_PAGE, LAYOUT_PAGE, CARD_PAGE, LONG_PAGE];
 
 const VIEWPORT = { width: 1360, height: 900 };
 const SERVICE_WORKER_TIMEOUT_MS = 20_000;
@@ -52,6 +55,7 @@ export async function launchExtension(input: { profileName: string }): Promise<E
   });
 
   const blockedRequests: string[] = [];
+  const chatDataRequests: { url: string; authorized: boolean }[] = [];
   const answer = async (route: Route): Promise<void> => {
     const url = route.request().url();
     const fake = FAKE_PAGES.find((candidate) => candidate.url === url);
@@ -68,6 +72,14 @@ export async function launchExtension(input: { profileName: string }): Promise<E
       await route.fulfill({ status: 200, contentType: asset.contentType, body: asset.body });
       return;
     }
+    const data = CHAT_DATA.find((candidate) => candidate.url === url);
+    if (data !== undefined) {
+      const headers = await route.request().allHeaders();
+      const authorized = data.bearer === null || headers.authorization === `Bearer ${data.bearer}`;
+      chatDataRequests.push({ url, authorized });
+      await route.fulfill(authorized ? { status: 200, json: data.json } : { status: 401, json: { detail: 'Unauthorized' } });
+      return;
+    }
     blockedRequests.push(url);
     await route.abort('blockedbyclient');
   };
@@ -76,7 +88,7 @@ export async function launchExtension(input: { profileName: string }): Promise<E
 
   const worker = await serviceWorker(context);
   const extensionId = new URL(worker.url()).host;
-  return { context, editorUrl: `chrome-extension://${extensionId}/editor.html`, blockedRequests };
+  return { context, editorUrl: `chrome-extension://${extensionId}/editor.html`, blockedRequests, chatDataRequests };
 }
 
 /** The extension's background worker, whose URL carries the id Chrome gave the extension. */

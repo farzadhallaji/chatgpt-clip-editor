@@ -6,14 +6,21 @@
  * widths and every other rule of ./markdown.ts mean the same here. The TeX of a formula is written as
  * it was typed; everything else is escaped. Headings keep their ranks, the highest rank present
  * becoming `\section*` (unnumbered, as headings show on screen). Blocks side by side become a row of
- * top-aligned minipages; a whole group beside something is one of them, holding its own rows.
+ * top-aligned minipages; a whole group beside something is one of them, holding its own rows. A card
+ * (see `DivLayout` in ./markdown.ts) is drawn with tcolorbox: a box with a grey frame, a shade or its
+ * own paint, or a card with a width, is a breakable box (a long card goes on over the page), a grid
+ * rows of equal top-aligned columns, a row one line of them. Only a box on the page itself breaks:
+ * one inside another box or in a column is kept on one page, and cut off at its foot if it is taller.
  *
  * Pictures. LaTeX includes a picture from a file, so the LaTeX names one per picture,
  * `pictures/picture-N.png` (or `.jpg`), N counting the pictures of the whole document, and a draft
  * lists what each file is made from: a PNG or JPEG `data:` picture is its own file; an SVG drawing and
  * every other picture type are drawn into a PNG (see src/editor/latexOutput.ts). A picture with a
- * `{width=NN%}` takes that share of the line. One at its natural size is as wide as it prints from the
- * editor: CSS pixels at 96 to the inch, as a share of the page's text width. That size is only known
+ * `{width=NN%}` takes that share of the line — one that is a part of a row on its own, that share of
+ * the row, as in the editor, at most its cell. One at its natural size is as wide as it prints from the
+ * editor: CSS pixels at 96 to the inch, as a share of the page's text width — or, in a card, of the
+ * width of the column it is in, the page's text width shared out among the columns of every grid and
+ * row around it and cut to a sized card's width (frames and gaps left out, a few points at most). That size is only known
  * once the picture is decoded, so a draft is finished with the natural widths. A picture on the web is
  * written as a link to it, since LaTeX cannot include one.
  *
@@ -28,15 +35,19 @@ import type { Token } from 'markdown-it';
 import type { BlockRun, Doc } from '../model';
 import { docRows } from '../model';
 import {
+  TOKEN_DIV_CLOSE,
+  TOKEN_DIV_OPEN,
   TOKEN_MATH_DISPLAY,
   TOKEN_MATH_INLINE,
   TOKEN_SVG,
+  divLayoutOf,
   fenceIsSvg,
+  isPicturePart,
   lightPictureSource,
   parseMarkdown,
   svgDrawingSource,
 } from './markdown';
-import type { ParsedMarkdown } from './markdown';
+import type { DivLayout, ParsedMarkdown } from './markdown';
 
 /**
  * A picture file the LaTeX includes, at `path` beside the `.tex` file, and what it is made from:
@@ -69,6 +80,41 @@ const TEXT_WIDTH_BP = (PAPER_WIDTH_MM - 2 * MARGIN_MM) * BP_PER_MM;
 
 /** The gap between blocks side by side: `.cd-row`'s column-gap in static/document.css. */
 const COLUMN_GAP = '1.5em';
+/**
+ * A card's spacing, from static/document.css: between the parts of a card (`.cd-card` gap), between
+ * the blocks of a box (`.cd-card-box` gap), between a grid's rows and its columns, and between the
+ * parts of a row.
+ */
+const CARD_GAP = '0.5em';
+const BOX_GAP = '0.25em';
+const GRID_ROW_GAP = '1em';
+const GRID_COLUMN_GAP = '0.75em';
+const ROW_GAP = '0.5em';
+/**
+ * The inside of a framed, shaded or painted part of a card on paper, from static/document.css scaled
+ * to an 11 pt page: a card's padding and corners, a box's or a row's, and the frame's line.
+ */
+const CARD_PANEL = { padding: { x: '8pt', y: '8pt' }, arc: '6pt' };
+const BOX_PANEL = { padding: { x: '6pt', y: '4pt' }, arc: '4pt' };
+const FRAME_RULE = '0.4pt';
+/** How far a line of text reaches above its baseline: the height of an `l` in the font in use. */
+const TEXT_LINE_HEIGHT = '\\fontcharht\\font`l';
+/**
+ * The lines of a box a page must hold before the box starts on it: `tcolorbox`'s `lines before
+ * break`, which this writer leaves as the package sets it (2, tcbbreakable.code.tex), and a line more
+ * for the spacing between the box and what comes before it.
+ */
+const BOX_LINES_BEFORE_BREAK = 3;
+
+/**
+ * A card's colours on paper, as `#rrggbb`: the frame (`--cd-rule`) and the shade
+ * (`--cd-card-surface`) of the light palette in static/document.css — test/theme.test.ts holds them
+ * equal — and the ink on a dark paint.
+ */
+export const CARD_FRAME_COLOR = '#d8d8d8';
+export const CARD_SURFACE_COLOR = '#f3f4f6';
+const DARK_PAINT_INK = 'white';
+
 /** Where a tab in code moves to: `tab-size` of `.cd-content pre` in static/document.css. */
 const TAB_STOP = 2;
 
@@ -98,6 +144,8 @@ const PREAMBLE: readonly string[] = [
   '\\usepackage{amsmath,amssymb,mathtools}',
   '\\usepackage{bm}',
   '\\usepackage{xcolor}',
+  '\\usepackage{tcolorbox}',
+  '\\tcbuselibrary{skins,breakable}',
   '\\usepackage{cancel}',
   '\\usepackage{pifont}',
   '\\usepackage{graphicx}',
@@ -279,7 +327,12 @@ const COLUMN_SPECS: ReadonlyMap<string, string> = new Map([
   ['right', '>{\\raggedleft\\arraybackslash}X'],
 ]);
 
-type PicturePart = { path: string; widthPercent: number | null };
+/**
+ * `lineWidthBp`: how wide the line the picture is on is, roughly (see the module comment);
+ * `columnWidthBp`: how wide what its `widthPercent` is a share of is — the line, or for a picture
+ * that is a part of a row on its own, the row.
+ */
+type PicturePart = { path: string; widthPercent: number | null; lineWidthBp: number; columnWidthBp: number };
 /** A finished block, but for the widths of its pictures. */
 type Part = string | PicturePart;
 
@@ -397,7 +450,8 @@ function nonEmpty(rows: readonly string[]): string[] {
 function minipageRow(blocks: readonly string[]): string {
   const width = `\\dimexpr(\\linewidth-${COLUMN_GAP}*${String(blocks.length - 1)})/${String(blocks.length)}\\relax`;
   const columns = blocks.map((body) => `\\begin{minipage}[t]{${width}}\n\\setlength{\\parskip}{\\columnparskip}\n\\vspace{0pt}\n${body}\n\\end{minipage}%`);
-  return `\\noindent\n${columns.join(`\n\\hspace{${COLUMN_GAP}}%\n`)}`;
+  // A kern, not glue: the columns' widths are rounded, and a line must not break between them.
+  return `\\noindent\n${columns.join(`\n\\kern${COLUMN_GAP}%\n`)}`;
 }
 
 function finishParts(parts: readonly Part[], naturalWidthsPx: ReadonlyMap<string, number>): string {
@@ -415,9 +469,9 @@ function lineShare(picture: PicturePart, naturalWidthsPx: ReadonlyMap<string, nu
   if (picture.widthPercent === null) {
     const widthPx = naturalWidthsPx.get(picture.path);
     if (widthPx === undefined || !(widthPx > 0)) throw new Error(`no natural width was given for ${picture.path}`);
-    share = (widthPx * BP_PER_CSS_PX) / TEXT_WIDTH_BP;
+    share = (widthPx * BP_PER_CSS_PX) / picture.lineWidthBp;
   } else {
-    share = picture.widthPercent / 100;
+    share = (picture.widthPercent / 100) * (picture.columnWidthBp / picture.lineWidthBp);
   }
   if (share >= 1) return '';
   const rounded = Number(share.toFixed(3));
@@ -458,11 +512,19 @@ class Writer {
   }
 }
 
-type Walk = { tokens: Token[]; pictureWidths: ReadonlyMap<Token, number | null>; context: Context; writer: Writer };
+/** `lineWidthBp` and `columnWidthBp`: as a `PicturePart`'s, for the pictures the tokens hold. */
+type Walk = {
+  tokens: Token[];
+  pictureWidths: ReadonlyMap<Token, number | null>;
+  context: Context;
+  writer: Writer;
+  lineWidthBp: number;
+  columnWidthBp: number;
+};
 
 function blockParts(parsed: ParsedMarkdown, context: Context): Part[] {
   const writer = new Writer();
-  writeBlocks({ tokens: parsed.tokens, pictureWidths: parsed.pictureWidths, context, writer });
+  writeBlocks({ tokens: parsed.tokens, pictureWidths: parsed.pictureWidths, context, writer, lineWidthBp: TEXT_WIDTH_BP, columnWidthBp: TEXT_WIDTH_BP });
   return writer.parts;
 }
 
@@ -507,9 +569,13 @@ function writeBlocks(walk: Walk): void {
         enumerateDepth -= 1;
         writer.write('\\end{enumerate}\n\n');
         break;
-      case 'list_item_open':
+      case 'list_item_open': {
+        const head = itemHead(tokens, index);
+        if (head !== null) writer.write(itemBoxRoom(head));
         writer.writeGuarded('\\item ');
+        if (head !== null) writer.write(itemLineBack(head));
         break;
+      }
       case 'list_item_close':
         writer.endLine();
         break;
@@ -540,6 +606,9 @@ function writeBlocks(walk: Walk): void {
         break;
       case 'table_open':
         index = writeTable({ walk, start: index });
+        break;
+      case TOKEN_DIV_OPEN:
+        index = writeDiv({ walk, start: index });
         break;
       default:
         throw new Error(`the LaTeX writer has no rule for a "${token.type}" token`);
@@ -582,7 +651,14 @@ function writeInline(input: { walk: Walk; children: Token[] }): void {
         writer.write(`\\href{${latexUrl(requiredAttribute(child, 'href'))}}{`);
         break;
       case 'image':
-        writeImage({ token: child, widthPercent: pictureWidthOf(pictureWidths, child), context, writer });
+        writeImage({
+          token: child,
+          widthPercent: pictureWidthOf(pictureWidths, child),
+          lineWidthBp: input.walk.lineWidthBp,
+          columnWidthBp: input.walk.columnWidthBp,
+          context,
+          writer,
+        });
         break;
       case 'html_inline':
         // ChatGPT's tables arrive with <br> inside cells; every other tag is left out, its text kept.
@@ -600,7 +676,14 @@ function writeInline(input: { walk: Walk; children: Token[] }): void {
   }
 }
 
-function writeImage(input: { token: Token; widthPercent: number | null; context: Context; writer: Writer }): void {
+function writeImage(input: {
+  token: Token;
+  widthPercent: number | null;
+  lineWidthBp: number;
+  columnWidthBp: number;
+  context: Context;
+  writer: Writer;
+}): void {
   const src = requiredAttribute(input.token, 'src');
   if (!/^data:/i.test(src)) {
     const alt = input.token.content;
@@ -611,7 +694,14 @@ function writeImage(input: { token: Token; widthPercent: number | null; context:
   const url = lightPictureSource(src);
   const typeMatch = /^data:([^;,]*)/i.exec(url);
   const type = typeMatch === null ? '' : String(typeMatch[1]).toLowerCase();
-  const picture = { url, widthPercent: input.widthPercent, context: input.context, writer: input.writer };
+  const picture = {
+    url,
+    widthPercent: input.widthPercent,
+    lineWidthBp: input.lineWidthBp,
+    columnWidthBp: input.columnWidthBp,
+    context: input.context,
+    writer: input.writer,
+  };
   if (type === 'image/png') addPicture({ ...picture, make: 'file', extension: 'png' });
   else if (type === 'image/jpeg') addPicture({ ...picture, make: 'file', extension: 'jpg' });
   else if (type === 'image/svg+xml') addPicture({ ...picture, make: 'vector', extension: 'png' });
@@ -626,7 +716,16 @@ function writeSvgDrawing(input: { walk: Walk; token: Token }): void {
     writeCode({ code: input.token.content, context, writer });
     return;
   }
-  addPicture({ url, make: 'vector', extension: 'png', widthPercent: pictureWidthOf(pictureWidths, input.token), context, writer });
+  addPicture({
+    url,
+    make: 'vector',
+    extension: 'png',
+    widthPercent: pictureWidthOf(pictureWidths, input.token),
+    lineWidthBp: input.walk.lineWidthBp,
+    columnWidthBp: input.walk.columnWidthBp,
+    context,
+    writer,
+  });
   writer.write('\n\n');
 }
 
@@ -635,13 +734,15 @@ function addPicture(input: {
   make: LatexPictureSource['make'];
   extension: string;
   widthPercent: number | null;
+  lineWidthBp: number;
+  columnWidthBp: number;
   context: Context;
   writer: Writer;
 }): void {
   const number = input.context.firstPictureNumber + input.context.pictures.length;
   const path = `${PICTURE_FOLDER}/picture-${String(number)}.${input.extension}`;
   input.context.pictures.push({ path, url: input.url, make: input.make });
-  input.writer.picture({ path, widthPercent: input.widthPercent });
+  input.writer.picture({ path, widthPercent: input.widthPercent, lineWidthBp: input.lineWidthBp, columnWidthBp: input.columnWidthBp });
 }
 
 function pictureWidthOf(pictureWidths: ReadonlyMap<Token, number | null>, token: Token): number | null {
@@ -666,6 +767,247 @@ function writeHtmlBlock(input: { html: string; context: Context; writer: Writer 
     .filter((line) => line.length > 0)
     .map((line) => escapeText(line, input.context));
   if (lines.length > 0) input.writer.write(`${lines.join('\\leavevmode\\newline\n')}\n\n`);
+}
+
+/**
+ * Writes the fenced div that opens at `start`; returns the index of its closing token. A box or a card
+ * is one panel, the blocks in it one under another; a grid puts its parts in rows of equal columns, a
+ * row puts all of its parts side by side. Any other div is only what is in it.
+ */
+function writeDiv(input: { walk: Walk; start: number }): number {
+  const { tokens, writer } = input.walk;
+  const open = tokenAt(tokens, input.start);
+  const end = divEnd(tokens, input.start);
+  const layout = divLayoutOf(open);
+  const inside = tokens.slice(input.start + 1, end);
+  if (layout.kind === null) {
+    writeBlocks({ ...input.walk, tokens: inside });
+    return end;
+  }
+  // A card with a `width=NN%` takes that share of the line (its panel says so), everything in it
+  // sized to match.
+  const lineWidthBp = layout.widthPercent === null ? input.walk.lineWidthBp : (input.walk.lineWidthBp * layout.widthPercent) / 100;
+  const walk = { ...input.walk, lineWidthBp, columnWidthBp: lineWidthBp };
+  const panel = panelOf(layout);
+  writer.write(panel.open);
+  if (layout.kind === 'grid' || layout.kind === 'row') {
+    const cells = childRanges(inside, open.level + 1).map((range) => inside.slice(range.start, range.end));
+    const perLine = layout.kind === 'row' ? cells.length : layout.columns === null ? 1 : layout.columns;
+    const gap = layout.kind === 'row' ? ROW_GAP : GRID_COLUMN_GAP;
+    const width = `\\dimexpr(\\linewidth-${gap}*${String(perLine - 1)})/${String(perLine)}\\relax`;
+    // A row's parts meet on their middles when it centres them, a grid's always on their tops.
+    const aligned = layout.kind === 'row' && layout.center ? 'c' : 't';
+    cells.forEach((cell, at) => {
+      if (at % perLine === 0) writer.write(at === 0 ? '\\noindent\n' : `\\par\\vspace{${GRID_ROW_GAP}}\\noindent\n`);
+      // A kern, not glue: the cells' widths are rounded, and a line must not break between them.
+      else writer.write(`\\kern${gap}%\n`);
+      writer.write(`\\begin{minipage}[${aligned}]{${width}}\n${aligned === 't' ? '\\vspace{0pt}\n' : ''}`);
+      writer.write(`\\setlength{\\parskip}{${BOX_GAP}}\n${layout.center ? '\\centering\n' : ''}`);
+      const cellWidthBp = walk.lineWidthBp / perLine;
+      // A picture that is a part of a row on its own takes its share of the row, as in the editor.
+      const columnWidthBp = layout.kind === 'row' && isPicturePart(cell) ? walk.lineWidthBp : cellWidthBp;
+      writeBlocks({ ...walk, tokens: cell, lineWidthBp: cellWidthBp, columnWidthBp });
+      writer.endLine();
+      writer.write('\\end{minipage}%\n');
+    });
+    writer.write('\\par\n');
+  } else {
+    writeBlocks({ ...walk, tokens: inside });
+  }
+  writer.endLine();
+  writer.write(panel.close);
+  return end;
+}
+
+/**
+ * What goes around a part of a card: `open` and `close`, and for a `tcolorbox` how far below its top
+ * its content starts (`contentTop`, its frame's line and its padding), null for none.
+ */
+type Panel = { open: string; close: string; contentTop: string | null };
+
+/**
+ * What goes around a part of a card. One with a frame, a shade, a paint or a width is a breakable
+ * `tcolorbox`, which a page can cut through when the box is on the page itself (tcolorbox breaks no
+ * box inside another box or a minipage), the blocks in it spaced as on screen and the space
+ * around it the paragraph spacing of what holds it; one without is only centred, if it says so. A
+ * frame is drawn grey without changing the ink of what is in it; a dark paint's ink is white.
+ */
+function panelOf(layout: DivLayout): Panel {
+  const gap = layout.kind === 'card' ? CARD_GAP : BOX_GAP;
+  const settings = [`\\setlength{\\parskip}{${gap}}`];
+  if (layout.center) settings.push('\\centering');
+  const paint = layout.fill !== null ? layout.fill : layout.surface ? CARD_SURFACE_COLOR : null;
+  if (!layout.border && paint === null && layout.widthPercent === null) {
+    return layout.center ? { open: '{\\centering\n', close: '\\par}\n\n', contentTop: null } : { open: '', close: '\n', contentTop: null };
+  }
+  const look: string[] = [];
+  let contentTop = '0pt';
+  if (!layout.border && paint === null) {
+    look.push('blanker');
+  } else {
+    const panel = layout.kind === 'card' ? CARD_PANEL : BOX_PANEL;
+    contentTop = `${layout.border ? FRAME_RULE : '0pt'}+${panel.padding.y}`;
+    const frame = xcolorRgb(CARD_FRAME_COLOR);
+    // A frame round no paint is a line: what holds the part, a paint say, shows through it.
+    if (paint === null) look.push('enhanced', 'frame hidden', 'interior hidden', `borderline={${FRAME_RULE}}{0pt}{draw=${frame}}`, `boxrule=${FRAME_RULE}`);
+    else look.push(`colframe=${layout.border ? frame : xcolorRgb(paint)}`, `boxrule=${layout.border ? FRAME_RULE : '0pt'}`, `colback=${xcolorRgb(paint)}`);
+    look.push(
+      `coltext=${layout.dark ? DARK_PAINT_INK : '.'}`,
+      `arc=${panel.arc}`,
+      'boxsep=0pt',
+      `left=${panel.padding.x}`,
+      `right=${panel.padding.x}`,
+      `top=${panel.padding.y}`,
+      `bottom=${panel.padding.y}`,
+    );
+  }
+  if (layout.widthPercent !== null) look.push(`width=${String(layout.widthPercent / 100)}\\linewidth`);
+  const options = [...look, 'breakable', 'before skip=\\parskip', 'after skip=\\parskip'];
+  return { open: `\\begin{tcolorbox}[${options.join(',')}]\n${settings.join('\n')}\n`, close: '\\end{tcolorbox}\n\n', contentTop };
+}
+
+/** The index of the `div_close` that ends the fenced div opening at `start`. */
+function divEnd(tokens: Token[], start: number): number {
+  const open = tokenAt(tokens, start);
+  const end = tokens.findIndex((token, index) => index > start && token.type === TOKEN_DIV_CLOSE && token.level === open.level);
+  if (end === -1) throw new Error('a fenced div has no end');
+  return end;
+}
+
+/**
+ * Whether a fenced div writes nothing around what it holds: one that is no part of a card, and a card
+ * or box with no frame, paint or width that does not centre.
+ */
+function drawsNothing(layout: DivLayout): boolean {
+  if (layout.kind === null) return true;
+  return (layout.kind === 'card' || layout.kind === 'box') && !layout.center && panelOf(layout).contentTop === null;
+}
+
+/** Whether a grid's or row's columns hang from their tops: a grid's always, a row's unless it centres them. */
+function hangsFromTop(layout: DivLayout): boolean {
+  return layout.kind === 'grid' || (layout.kind === 'row' && !layout.center);
+}
+
+/**
+ * The part of a card a list item starts with that writes something — a box, centred text, columns —
+ * found through the divs around it that write nothing (`drawsNothing`), and how far below its top
+ * its first line of text reaches (`reach`, see `firstLineDepth`). Null when the item starts otherwise.
+ */
+type ItemHead = { layout: DivLayout; panel: Panel; reach: string };
+
+function itemHead(tokens: Token[], index: number): ItemHead | null {
+  for (let at = index + 1; at < tokens.length; at += 1) {
+    const token = tokenAt(tokens, at);
+    if (token.type !== TOKEN_DIV_OPEN) return null;
+    const layout = divLayoutOf(token);
+    if (drawsNothing(layout)) continue;
+    const reach = firstLineDepth({ tokens: tokens.slice(at, divEnd(tokens, at) + 1), place: 'top' });
+    return { layout, panel: panelOf(layout), reach };
+  }
+  return null;
+}
+
+/**
+ * How far below the top of what holds them the first line of text of `tokens` (blocks) reaches, as
+ * a LaTeX length. At the top of a box or of a list item's line (`place` 'top') nothing comes before a
+ * paragraph; at the top of a column of a grid or row ('column') the column's paragraph spacing does,
+ * though not before a box. A box adds its frame and padding, columns that hang from their tops what
+ * their first column starts with, and a div that writes nothing what it holds; anything else is a
+ * line of text.
+ */
+function firstLineDepth(input: { tokens: Token[]; place: 'top' | 'column' }): string {
+  const { tokens, place } = input;
+  const spacing = place === 'column' ? `${BOX_GAP}+` : '';
+  const first = tokens[0];
+  if (first === undefined || first.type !== TOKEN_DIV_OPEN) return `${spacing}${TEXT_LINE_HEIGHT}`;
+  const layout = divLayoutOf(first);
+  const inside = tokens.slice(1, divEnd(tokens, 0));
+  const { contentTop } = panelOf(layout);
+  if (contentTop === null && !hangsFromTop(layout)) {
+    // A centred row's columns meet on their middles, which this takes as a line of text; centring
+    // anything else moves it across, not down.
+    return layout.kind === 'row' ? `${spacing}${TEXT_LINE_HEIGHT}` : firstLineDepth({ tokens: inside, place });
+  }
+  const within = contentTop === null ? place : 'top';
+  let content: string;
+  if (hangsFromTop(layout)) {
+    const cell = childRanges(inside, first.level + 1)[0];
+    const cellTokens = cell === undefined ? [] : inside.slice(cell.start, cell.end);
+    content = `${within === 'column' ? `${BOX_GAP}+` : ''}${firstLineDepth({ tokens: cellTokens, place: 'column' })}`;
+  } else if (layout.kind === 'row') {
+    content = TEXT_LINE_HEIGHT;
+  } else {
+    content = firstLineDepth({ tokens: inside, place: within });
+  }
+  return contentTop === null ? content : `${contentTop}+${content}`;
+}
+
+/**
+ * What brings the part of a card a list item starts with (`itemHead`) up beside the item's marker. A
+ * box, centred text and a grid's or row's line of columns each begin a paragraph of their own, which
+ * would leave the marker alone on a line above them: the marker's line is set first, so the marker
+ * stays where it is, and the part goes back up over it until its first line of text is level with the
+ * marker, the page not breaking between the two. A box starts its paragraph itself, with no line
+ * spacing above it; anything else is started after the marker's line ends, as a line of text whose
+ * baseline is the marker's, columns hanging from their tops `reach` below it. The marker's line is
+ * made as tall as the part reaches above it, so the line spacing before the line keeps the part clear
+ * of what comes before, a box before it included.
+ */
+function itemLineBack(head: ItemHead): string {
+  const { layout, panel, reach } = head;
+  const markerLine = `\\leavevmode\\vrule width0pt height\\dimexpr${reach}\\relax depth0pt`;
+  if (panel.contentTop !== null) return `${markerLine}\\nopagebreak\\vspace*{-\\dimexpr\\parskip+${reach}\\relax}`;
+  const below = hangsFromTop(layout) ? `+${reach}` : '';
+  return `${markerLine}\\par\\nopagebreak\\vspace*{-\\dimexpr\\baselineskip+\\parskip${below}\\relax}\n`;
+}
+
+/**
+ * What a list item that starts with a box asks of the page before the item starts: room for the box's
+ * frame and padding at its top and bottom and its first lines (`BOX_LINES_BEFORE_BREAK`), else a page
+ * break before the item. A breakable `tcolorbox` that finds less room goes on to the next page by
+ * itself, past any `\nopagebreak`, which would leave the item's marker behind. It is the `needspace`
+ * package's conditional break, written in plain TeX so a pasted block needs no package. It is left
+ * out just after a heading, which LaTeX keeps with what follows it (`\if@nobreak`): there a box that
+ * finds too little room still goes on alone, leaving the heading and the marker at the foot of the
+ * page. Nothing for an item that starts otherwise.
+ */
+function itemBoxRoom(head: ItemHead): string {
+  const { contentTop } = head.panel;
+  if (contentTop === null) return '';
+  const room = `\\dimexpr${String(BOX_LINES_BEFORE_BREAK)}\\baselineskip+2\\dimexpr${contentTop}\\relax\\relax`;
+  return (
+    `\\csname if@nobreak\\endcsname\\else\\vskip0pt plus ${room}\\penalty-100\\vskip0pt plus -${room}` +
+    `\\vskip${room}\\penalty9999\\vskip-${room}\\vskip0pt\\relax\\fi\n`
+  );
+}
+
+/** `#rrggbb` as an xcolor colour of its own, which a `tcolorbox` option can take: `{rgb,255:red,…}`. */
+function xcolorRgb(color: string): string {
+  const [red, green, blue] = [1, 3, 5].map((at) => Number.parseInt(color.slice(at, at + 2), 16));
+  if (red === undefined || green === undefined || blue === undefined || [red, green, blue].some(Number.isNaN)) {
+    throw new Error(`"${color}" is no #rrggbb colour`);
+  }
+  return `{rgb,255:red,${String(red)};green,${String(green)};blue,${String(blue)}}`;
+}
+
+/**
+ * Where each block directly inside a container starts and ends among `tokens`, the container's
+ * contents: those at `level`, the container's own level plus one.
+ */
+function childRanges(tokens: readonly Token[], level: number): { start: number; end: number }[] {
+  const ranges: { start: number; end: number }[] = [];
+  let start = -1;
+  tokens.forEach((token, index) => {
+    if (token.level !== level) return;
+    if (token.nesting === 0) ranges.push({ start: index, end: index + 1 });
+    else if (token.nesting === 1) start = index;
+    else {
+      if (start === -1) throw new Error(`a "${token.type}" token closes nothing in this container`);
+      ranges.push({ start, end: index + 1 });
+      start = -1;
+    }
+  });
+  return ranges;
 }
 
 type TableCell = { header: boolean; align: string; children: Token[] };

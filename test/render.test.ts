@@ -680,6 +680,255 @@ describe('picture sizes', () => {
   });
 });
 
+describe('cards: fenced divs', () => {
+  const PNG_PICTURE = 'data:image/png;base64,iVBORw0KGgo=';
+
+  /** Every element of the output that is a part of a card: its classes and its own style. */
+  function cardParts(html: string): { classes: string; style: string | null; text: string }[] {
+    return [...parse(html).querySelectorAll('div')].map((div) => {
+      if (div.textContent === null) throw new Error('a rendered div has no text');
+      return { classes: div.className, style: div.getAttribute('style'), text: div.textContent.replace(/\s+/g, ' ').trim() };
+    });
+  }
+
+  it('draws each part of a card with its classes, a grid with its columns and a painted box with its paint', () => {
+    const html = renderMarkdown(
+      [
+        '::::: {.card .border}',
+        ':::: {.grid columns=2}',
+        '::: {.box .border .center}',
+        'North',
+        ':::',
+        '',
+        '::: {.box .surface}',
+        'South',
+        ':::',
+        '::::',
+        '',
+        ':::: {.row .center}',
+        'Left',
+        '::::',
+        '',
+        '::: {.box .center .dark fill="#15803D"}',
+        'Result',
+        ':::',
+        ':::::',
+      ].join('\n'),
+    );
+    expect(cardParts(html)).toEqual([
+      { classes: 'cd-card cd-card-border', style: null, text: 'North South Left Result' },
+      { classes: 'cd-card-grid', style: 'grid-template-columns: repeat(2, minmax(0, 1fr))', text: 'North South' },
+      { classes: 'cd-card-box cd-card-border cd-card-center', style: null, text: 'North' },
+      { classes: 'cd-card-box cd-card-surface', style: null, text: 'South' },
+      { classes: 'cd-card-row cd-card-center', style: null, text: 'Left' },
+      { classes: 'cd-card-box cd-card-center cd-card-painted cd-card-dark', style: 'background-color: #15803d', text: 'Result' },
+    ]);
+    expect(textOf(html)).not.toContain(':::');
+  });
+
+  it("nests divs as Pandoc does, whatever the length of their fences, and reads Pandoc's other forms", () => {
+    const sameLength = renderMarkdown('::: card\n::: {.box}\ninner\n:::\nafter inner\n:::');
+    expect(cardParts(sameLength).map((part) => [part.classes, part.text])).toEqual([
+      ['cd-card', 'inner after inner'],
+      ['cd-card-box', 'inner'],
+    ]);
+    const trailingColons = renderMarkdown('::: {#a .box} :::\ntext\n::::::');
+    expect(cardParts(trailingColons).map((part) => part.classes)).toEqual(['cd-card-box']);
+  });
+
+  it('draws any other div as nothing of its own, and ignores what it cannot keep', () => {
+    expect(renderMarkdown('::: {.note .border}\ntext\n:::')).toBe('<div>\n<p>text</p>\n</div>\n');
+    expect(
+      cardParts(renderMarkdown('::: {.grid columns=13 fill="red;position:fixed"}\na\n:::\n\n::: {.box .dark}\nb\n:::\n\n::: {.box fill=#abc}\nc\n:::')),
+    ).toEqual([
+      { classes: 'cd-card-grid', style: null, text: 'a' },
+      { classes: 'cd-card-box', style: null, text: 'b' },
+      { classes: 'cd-card-box cd-card-painted', style: 'background-color: #aabbcc', text: 'c' },
+    ]);
+  });
+
+  it('leaves lines of colons as text when they open or close no div', () => {
+    for (const markdown of ['::: {.box}\nnever closed', ':::\nnothing open', '::: {.box\nbroken attributes\n:::', '\\::: {.box}\n\n\\:::']) {
+      expect(parse(renderMarkdown(markdown)).querySelector('div')).toBeNull();
+    }
+    expect(textOf(renderMarkdown('\\::: {.box}')).trim()).toBe('::: {.box}');
+  });
+
+  it('finds the closing line past a code fence holding colons, and right under a paragraph', () => {
+    const html = renderMarkdown('::: {.box}\n```\n:::\n```\ntext right above\n:::\nafter');
+    expect(cardParts(html)).toEqual([{ classes: 'cd-card-box', style: null, text: '::: text right above' }]);
+    expect(parse(html).querySelector('pre')?.textContent).toBe(':::\n');
+    expect(textOf(html).endsWith('after\n')).toBe(true);
+    // An opening line ends the paragraph above it, as a code fence does.
+    expect(cardParts(renderMarkdown('above\n::: {.box}\nin\n:::')).map((part) => part.text)).toEqual(['in']);
+  });
+
+  it('keeps a div inside a quote or a list item to that container', () => {
+    expect(cardParts(renderMarkdown('> ::: {.box}\n> quoted\n> :::')).map((part) => part.text)).toEqual(['quoted']);
+    expect(cardParts(renderMarkdown('- ::: {.box}\n  listed\n  :::\n- next')).map((part) => part.text)).toEqual(['listed']);
+    // The item ends before the closing line, so this one is never closed.
+    expect(parse(renderMarkdown('- ::: {.box}\n  listed\n:::')).querySelector('div')).toBeNull();
+  });
+
+  it('keeps a card whole round a list whose item starts with a box or a code fence, as Pandoc reads it', () => {
+    const boxItem = parse(renderMarkdown(':::: {.card}\n- ::: {.box}\n  in the item\n  :::\n\ntail\n\n::: {.box}\nlast box\n:::\n::::'));
+    expect(boxItem.children).toHaveLength(1);
+    const card = boxItem.querySelector(':scope > .cd-card');
+    if (card === null) throw new Error('the card was not drawn');
+    expect(card.querySelector('li > .cd-card-box')?.textContent?.trim()).toBe('in the item');
+    expect([...card.children].map((child) => child.tagName)).toEqual(['UL', 'P', 'DIV']);
+    expect(boxItem.textContent).not.toContain(':::');
+
+    const codeItem = parse(renderMarkdown(':::: {.card}\nhead\n- ```\n  alpha()\n  ```\n\n::: {.box}\nx\n:::\n::::'));
+    expect(codeItem.children).toHaveLength(1);
+    expect(codeItem.querySelector('.cd-card li code')?.textContent).toBe('alpha()\n');
+    expect(codeItem.querySelector('.cd-card > .cd-card-box')?.textContent?.trim()).toBe('x');
+    // A closing line after a list marker is the item's own text: it closes nothing outside.
+    expect(parse(renderMarkdown('::: {.box}\n- :::\n:::')).querySelector('.cd-card-box li')?.textContent).toBe(':::');
+  });
+
+  it('finds a div in a list item where the item puts its lines, however wide its marker', () => {
+    const inCard = (markdown: string): Element => {
+      const root = parse(renderMarkdown(markdown));
+      const card = root.querySelector(':scope > .cd-card');
+      if (card === null) throw new Error(`no card was drawn from ${markdown}`);
+      return card;
+    };
+    // A sub-item's content, and a tenth item's, start at column 4.
+    const nested = inCard(':::: {.card .border}\n- Outer\n  - ::: {.box .border}\n    In the sub-item\n    :::\n\ntail\n::::');
+    expect(nested.querySelector('li li > .cd-card-box')?.textContent?.trim()).toBe('In the sub-item');
+    expect(nested.lastElementChild?.textContent).toBe('tail');
+    expect(inCard('::: {.card}\n10. ::: {.box}\n    ten\n    :::\n:::').querySelector('ol[start="10"] > li > .cd-card-box')?.textContent?.trim()).toBe('ten');
+    expect(inCard('::: {.card}\n- ```\n    code\n    ```\n:::').querySelector('li code')?.textContent).toBe('  code\n');
+    // The card ends at its own closing line, not at a later one.
+    const root = parse(renderMarkdown('::: {.card}\n- - ::: {.box}\n    hi\n    :::\n:::\nafter the card\n:::'));
+    expect([...root.children].map((child) => child.tagName)).toEqual(['DIV', 'P']);
+    expect(root.querySelector('.cd-card li li > .cd-card-box')?.textContent?.trim()).toBe('hi');
+    // A code fence left open in a list item ends with the item, as markdown-it ends it.
+    expect(inCard('::: {.card}\n- ```\ncode\n:::').lastElementChild?.textContent).toBe('code');
+    expect(inCard('::: {.card}\n- ```\n  code\n\ntail\n:::').lastElementChild?.textContent).toBe('tail');
+  });
+
+  it('opens a div on a lazy line after a list item, as it opens one after a paragraph', () => {
+    // markdown-it ends the item's text at a line that opens a block; the search that closes the card
+    // reads the line the same way.
+    const alone = parse(renderMarkdown('- item\n::: {.box}\nx\n:::'));
+    expect([...alone.children].map((child) => child.tagName)).toEqual(['UL', 'DIV']);
+    expect(alone.querySelector(':scope > .cd-card-box')?.textContent?.trim()).toBe('x');
+    const inCard = parse(renderMarkdown('::: {.card}\n- item\n::: {.box}\nx\n:::\nmore\n:::\n:::'));
+    const card = inCard.querySelector(':scope > .cd-card');
+    if (card === null) throw new Error('the card was not drawn');
+    expect([...card.children].map((child) => child.tagName)).toEqual(['UL', 'DIV', 'P']);
+    expect(card.querySelector('li')?.textContent).toBe('item');
+    expect(card.querySelector(':scope > .cd-card-box')?.textContent?.trim()).toBe('x');
+    expect(inCard.lastElementChild?.textContent).toBe(':::');
+    // A lazy line after a nested item falls back to the item holding that list.
+    const nested = parse(renderMarkdown('::: {.card}\n- a\n  - b\n  ::: {.box}\n  x\n  :::\n:::'));
+    expect(nested.children).toHaveLength(1);
+    expect(nested.querySelector('.cd-card > ul > li > .cd-card-box')?.textContent?.trim()).toBe('x');
+    expect(nested.querySelector('.cd-card li li')?.textContent).toBe('b');
+  });
+
+  it('counts the columns after a list marker as markdown-it does: tabs, wide space, and rules that are no list', () => {
+    const cardHolding = (markdown: string): Element => {
+      const root = parse(renderMarkdown(markdown));
+      const card = root.querySelector(':scope > .cd-card');
+      if (card === null) throw new Error(`no card was drawn from ${markdown}`);
+      return card;
+    };
+    // A tab after the marker runs to column 4, as three spaces do: a line at column 2 ends the item.
+    expect(cardHolding('::: {.card}\n-\titem\n\n  :::').querySelector('li')?.textContent).toBe('item');
+    const fenced = cardHolding(':::: {.card}\n-\t```js\n  :::\n::::');
+    expect(fenced.querySelector('li code')).not.toBeNull();
+    expect(fenced.textContent).not.toContain(':::');
+    // More than four spaces after the marker count as one: the item's lines start at column 2.
+    const wide = cardHolding('::: {.card}\n-      code\n  :::\n:::');
+    expect(wide.querySelector('li pre code')?.textContent).toBe(' code\n');
+    expect(wide.querySelector('li')?.lastChild?.textContent?.trim()).toBe(':::');
+    // `- - -` is a rule: the line after it at column 2 is the card's closing line.
+    const ruled = parse(renderMarkdown('::: {.card}\n- - -\n  :::\n:::'));
+    expect(ruled.querySelector(':scope > .cd-card > hr')).not.toBeNull();
+    expect(ruled.lastElementChild?.textContent).toBe(':::');
+  });
+
+  it('reads a block of many divs that never close in time proportional to its length', () => {
+    // One paragraph of them, one paragraph each, and each with text after it.
+    for (const between of ['\n', '\n\n', '\ntext\n\n']) {
+      const lines = Array.from({ length: 6000 }, () => '::: {.box}').join(between);
+      const started = performance.now();
+      const html = renderMarkdown(lines);
+      // The search for each opening line's end once read the rest of the block: seconds, not this.
+      expect(performance.now() - started).toBeLessThan(2000);
+      expect(parse(html).querySelector('div')).toBeNull();
+    }
+  });
+
+  it('sizes only a card no other part of a card holds; one inside a grid takes its column', () => {
+    const markdown = `::: {.grid columns=2}\n:::: {.card width=40%}\ninner\n::::\n\n![a](${PNG_PICTURE})\n:::`;
+    const root = parse(renderMarkdown(markdown));
+    expect(root.querySelector('.cd-card')?.hasAttribute('data-cd-picture')).toBe(false);
+    expect(root.querySelector('.cd-card')?.getAttribute('style')).toBeNull();
+    expect(root.querySelector('img')?.getAttribute('data-cd-picture')).toBe('0');
+    // Inside a list or an unknown div a card is still sized.
+    expect(parse(renderMarkdown('- ::: {.card width=40%}\n  x\n  :::')).querySelector('.cd-card')?.getAttribute('style')).toBe('width:40%');
+  });
+
+  it('rewrites only the width of a card, whatever its quoted values hold', () => {
+    const markdown = `::: {#one .card title="a width=5%" note='b width=9%' width=10%}\nt\n:::`;
+    expect(withPictureWidth({ markdown, number: 0, widthPercent: 20 })).toBe(
+      `::: {#one .card title="a width=5%" note='b width=9%' width=20%}\nt\n:::`,
+    );
+    expect(withPictureWidth({ markdown, number: 0, widthPercent: null })).toBe(`::: {#one .card title="a width=5%" note='b width=9%'}\nt\n:::`);
+  });
+
+  it('resizes a raw SVG drawing inside a card, which a fence there needs no markers for', () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><rect width="1" height="1"/></svg>';
+    expect(withPictureWidth({ markdown: `::: {.card}\n${svg}\n:::`, number: 1, widthPercent: 40 })).toBe(`::: {.card}\n\`\`\`svg {width=40%}\n${svg}\n\`\`\`\n:::`);
+    // In a list item the fence would need the item's indent on every line: written by hand instead.
+    expect(() => withPictureWidth({ markdown: `- ::: {.card}\n  ${svg}\n  :::`, number: 1, widthPercent: 40 })).toThrow('only be changed in its source');
+  });
+
+  it('sizes a card as a picture: numbered before what is in it, drawn at its width, which the handle rewrites', () => {
+    const markdown = `::::: {.card .border}\n::: {.box}\n![a](${PNG_PICTURE})\n:::\n:::::`;
+    const root = parse(renderMarkdown(markdown.replace('{.card .border}', '{.card .border width=60%}')));
+    const card = root.querySelector('.cd-card');
+    expect([card?.getAttribute('data-cd-picture'), card?.getAttribute('style')]).toEqual(['0', 'width:60%']);
+    expect(root.querySelector('img')?.getAttribute('data-cd-picture')).toBe('1');
+    const sized = withPictureWidth({ markdown, number: 0, widthPercent: 60 });
+    expect(sized).toBe(markdown.replace('{.card .border}', '{.card .border width=60%}'));
+    expect(withPictureWidth({ markdown: sized, number: 0, widthPercent: 45 })).toBe(markdown.replace('{.card .border}', '{.card .border width=45%}'));
+    expect(withPictureWidth({ markdown: sized, number: 0, widthPercent: null })).toBe(markdown);
+    expect(withPictureWidth({ markdown: '::: card\ntext\n:::', number: 0, widthPercent: 30 })).toBe('::: {.card width=30%}\ntext\n:::');
+    // Only a card is sized: a box keeps no number.
+    expect(parse(renderMarkdown('::: {.box width=50%}\ntext\n:::')).querySelector('[data-cd-picture]')).toBeNull();
+  });
+
+  it('numbers the pictures inside a card with the rest, and resizes one there', () => {
+    const markdown = `![a](${PNG_PICTURE})\n\n::: {.box}\n![b](${PNG_PICTURE})\n:::`;
+    expect([...parse(renderMarkdown(markdown)).querySelectorAll('img')].map((img) => img.getAttribute('data-cd-picture'))).toEqual(['0', '1']);
+    expect(withPictureWidth({ markdown, number: 1, widthPercent: 40 })).toBe(`![a](${PNG_PICTURE})\n\n::: {.box}\n![b](${PNG_PICTURE}){width=40%}\n:::`);
+  });
+
+  it("marks a row's part that is only a picture, linked or emphasised or not, and no other paragraph", () => {
+    const picturePart = (part: string): boolean => {
+      const first = parse(renderMarkdown(`::: {.row}\n${part}\n\nText beside it\n:::`)).querySelector('.cd-card-row > p');
+      if (first === null) throw new Error('the row has no paragraph');
+      return first.classList.contains('cd-card-picture');
+    };
+    for (const part of [
+      `![i](${PNG_PICTURE}){width=20%}`,
+      `[![i](${PNG_PICTURE}){width=20%}](https://example.com)`,
+      `*![i](${PNG_PICTURE})*`,
+      `**[![i](${PNG_PICTURE})](https://example.com)** ![j](${PNG_PICTURE})`,
+    ]) {
+      expect(picturePart(part)).toBe(true);
+    }
+    for (const part of [`An icon ![i](${PNG_PICTURE}) in text`, `[A link](https://example.com) ![i](${PNG_PICTURE})`, `*Said* ![i](${PNG_PICTURE})`]) {
+      expect(picturePart(part)).toBe(false);
+    }
+  });
+});
+
 describe('renderDocumentHtml', () => {
   it('wraps every block in .cd-block > .cd-content inside one .cd-doc article', () => {
     const html = renderDocumentHtml(manualDoc('Notes', ['first $a$', '```svg\n<svg/>\n```']));

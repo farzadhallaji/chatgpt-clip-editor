@@ -2,7 +2,7 @@
  * The extension driven end to end in a real browser, against the fake chatgpt.com pages of
  * ./chatPages.ts, served by ./extensionRun.ts.
  *
- * Nine stories, each in its own browser profile so that one failure cannot make the next story lie:
+ * Eleven stories, each in its own browser profile so that one failure cannot make the next story lie:
  *   1. capture — a selection through a display formula, then a whole message of each ChatGPT DOM
  *      shape (legacy and 2026-10);
  *   2. the "From open tabs" drawer, editing a block and reloading the editor;
@@ -20,8 +20,22 @@
  *   8. part checkboxes — ticking parts of two messages, sending them, and switching the feature off
  *      and on from the editor's Settings while the chat tab is open;
  *   9. a classic reply and a reply in the 2026-12 block layout — a box per block in both, each
- *      reply's select-all box clear of them, ticking a reply whole, the mixed state, and display
- *      formulas of both arriving as display math.
+ *      reply's select-all box clear of them, ticking a reply whole, the mixed state, the ☑ tab
+ *      ticking the whole chat with a turn far off the screen (and saying it could not check the chat
+ *      against ChatGPT's list, which a page with no saved chat's address has none of), and display
+ *      formulas of both arriving as display math;
+ *  10. a long chat that, like chatgpt.com, keeps only the turns in view in the page and puts them in
+ *      some time after a scroll, seconds after it while the machine is busy — ☑ ticking every
+ *      message of ChatGPT's list of the chat and putting the reader back, ticks kept on a turn drawn
+ *      anew, Send to editor reading the ticked turns out of the page, and the drawer listing what
+ *      the page holds without scrolling the chat;
+ *  11. a reply ChatGPT laid out as a card — its boxes side by side in their grid, its arrows small
+ *      pictures, its painted box painted (its link in the box's ink), a row's text wrapping beside its
+ *      icons, a box outside the card spaced as a paragraph, in Light, in Night and on paper, a row's
+ *      icon resized with its corner handle as a share of the row, pictures in rows (very wide, alone
+ *      and in text, kept inside; linked and drawn at their share, the drawing's source kept out; a
+ *      squeezed one stepped by the arrow keys from its stored share), and the whole card resized
+ *      with the corner handle, the exported file drawing it at the same width.
  *
  * Every TeX string, code body and SVG source asserted here is the text the fake pages hold, so the
  * assertions are about what the product carried through rather than about what it happened to
@@ -33,6 +47,17 @@ import type { Locator, Page } from '@playwright/test';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import JSZip from 'jszip';
 import {
+  CARD_ALONE_TEXT,
+  CARD_FIRST_BOXES,
+  CARD_INTRO_ID,
+  CARD_INTRO_TEXT,
+  CARD_LINK_TEXT,
+  CARD_OUTRO_TEXT,
+  CARD_PAGE,
+  CARD_PAINT_HEX,
+  CARD_PAINT_RGB,
+  CARD_RESULT_TEXT,
+  CARD_ROW_TEXT,
   LAYOUT_BLOCKS_DISPLAY_TEX,
   LAYOUT_BLOCKS_FIRST_TEXT,
   LAYOUT_BLOCKS_LAST_TEXT,
@@ -48,6 +73,10 @@ import {
   LEGACY_PYTHON_CODE,
   LEGACY_SELECTION_WORD,
   LEGACY_SVG_SOURCE,
+  LONG_BUSY_MOUNT_MS,
+  LONG_CHAT_DATA_URL,
+  LONG_PAGE,
+  LONG_TURNS,
   OTHER_SITE_IMAGE_ALT,
   OTHER_SITE_IMAGE_URL,
   UNIT_DISPLAY_TEX,
@@ -61,6 +90,7 @@ import {
   WIDGET_SVG,
   WIDGET_TITLE,
   WIDGET_VIEWBOX,
+  longMessageId,
 } from './chatPages';
 import type { ExtensionRun } from './extensionRun';
 import { editorPages, launchExtension, openChatPage } from './extensionRun';
@@ -119,6 +149,7 @@ const SENT_ONE_CLIP = 'Sent 1 clip to the editor';
 const PART_BOX = '#chatgpt-clip-editor-overlay input.cde-part-box';
 const RESPONSE_BOX = '#chatgpt-clip-editor-overlay input.cde-response-box';
 const ACTION_BAR = '#chatgpt-clip-editor-overlay .cde-action-bar';
+const CHAT_SELECT = '#chatgpt-clip-editor-overlay button.cde-chat-select';
 const PART_ACTION = '#chatgpt-clip-editor-overlay button.cde-action';
 /**
  * A label pixel with at least this WCAG contrast against what the diagram is drawn on is ink a
@@ -153,6 +184,7 @@ const exported = {
   allZip: `${DOWNLOAD_DIR}/everything.zip`,
   severalHtml: `${DOWNLOAD_DIR}/everything-with-several-documents.html`,
   nightHtml: `${DOWNLOAD_DIR}/exported-while-on-night.html`,
+  cardHtml: `${DOWNLOAD_DIR}/card-resized.html`,
   markdown: `${DOWNLOAD_DIR}/document.md`,
   latexZip: `${DOWNLOAD_DIR}/document-latex.zip`,
 };
@@ -1737,7 +1769,7 @@ test('part checkboxes: tick parts of two messages, send them, and switch the fea
   });
 });
 
-test('reply layouts and select-all: both layouts offer every block, and a select-all box ticks one whole reply', async () => {
+test('reply layouts and select-all: both layouts offer every block, a select-all box ticks one whole reply, the ☑ tab the whole chat', async () => {
   const chat = await openChatPage(run, LAYOUT_PAGE);
   const editor = await openEditor(run);
   await chat.bringToFront();
@@ -1815,6 +1847,475 @@ test('reply layouts and select-all: both layouts offer every block, and a select
     await expect(editor.locator(BLOCKS).nth(1).locator('.katex-display')).toHaveCount(1);
     await editor.bringToFront();
     await editor.screenshot({ path: `${ARTIFACT_ROOT}/p2-editor-after-select-all.png` });
+  });
+
+  await test.step('the ☑ tab ticks every part of the chat, a turn far off the screen too, and all four messages arrive', async () => {
+    await chat.bringToFront();
+    // Push the second turn far below the window: its boxes are no longer drawn.
+    await chat.evaluate(() => {
+      const turn = document.querySelector('[data-turn-key="turn-12"]');
+      if (turn === null) throw new Error('the page has no second turn');
+      const spacer = document.createElement('div');
+      spacer.style.height = '6000px';
+      turn.before(spacer);
+      window.scrollTo(0, 0);
+    });
+    await expect(chat.locator(PART_BOX)).toHaveCount(6);
+    await expect(chat.locator(ACTION_BAR)).toBeHidden();
+
+    await chat.locator(CHAT_SELECT).click();
+    await expect(chat.locator(ACTION_BAR)).toContainText('11 parts selected');
+    await expect(chat.locator(CHAT_TOAST, { hasText: "Could not read this chat's list of messages from ChatGPT" })).toContainText(
+      'This page shows no saved chat yet.',
+    );
+    await chat.screenshot({ path: `${ARTIFACT_ROOT}/p3-whole-chat-ticked.png` });
+
+    // The far reply's boxes come ticked when it is scrolled to.
+    await expect(await boxBeside(chat, { anchorSelector: `${blocksReply} h2`, boxClass: 'cde-part-box' })).toBeChecked();
+    await expect(await boxBeside(chat, { anchorSelector: blocksReply, boxClass: 'cde-response-box' })).toBeChecked();
+
+    await chat.locator(PART_ACTION, { hasText: 'Send to editor' }).click();
+    await expect(chat.locator(CHAT_TOAST, { hasText: 'Sent 4 clips to the editor' })).toBeVisible();
+    await expect(editor.locator(BLOCKS)).toHaveCount(6);
+    await expect(chat.locator(ACTION_BAR)).toBeHidden();
+
+    const doc = (await storedWorkspace(editor)).docs[0];
+    if (doc === undefined) throw new Error('the workspace has no document');
+    const whole = doc.blocks.slice(2);
+    expect(whole.map((block) => (block.origin.kind === 'chatgpt' ? block.origin.role : 'manual'))).toEqual([
+      'user',
+      'assistant',
+      'user',
+      'assistant',
+    ]);
+    const [firstPrompt, classic, secondPrompt, blocks] = whole.map((block) => block.markdown);
+    if (firstPrompt === undefined || classic === undefined || secondPrompt === undefined || blocks === undefined) {
+      throw new Error('a clip is missing');
+    }
+    expect(firstPrompt).toBe('Is the scaling map an automorphism?');
+    expect(classic.startsWith('Take the map that scales the first coordinate.')).toBe(true);
+    expect(classic).toContain(`$$\n${LAYOUT_CLASSIC_DISPLAY_TEX}\n$$`);
+    expect(classic).toContain('It fixes the point at infinity.');
+    expect(secondPrompt).toBe('Which invariant survives it?');
+    expect(blocks.startsWith(LAYOUT_BLOCKS_FIRST_TEXT)).toBe(true);
+    expect(blocks.endsWith(LAYOUT_BLOCKS_LAST_TEXT)).toBe(true);
+  });
+});
+
+/**
+ * ChatGPT keeps only the turns near the screen in its page, draws a turn anew when it comes back, and
+ * may be slow to draw one. The ☑ tab still ticks every message of ChatGPT's list of the chat, a tick
+ * survives its turn leaving the page, and Send to editor reads the ticked turns that are out of the
+ * page. The drawer lists what the page holds, as it always did: reading the whole chat is ☑'s alone.
+ */
+test('long chats: ☑ ticks a chat kept only partly in the page, ticks survive scrolling, and all of it arrives', async () => {
+  const chat = await openChatPage(run, LONG_PAGE);
+  const editor = await openEditor(run);
+  await chat.bringToFront();
+  const scroller = chat.locator('.thread-scroll-container');
+  const scrollTop = (): Promise<number> => scroller.evaluate((element) => element.scrollTop);
+  const totalParts = LONG_TURNS.reduce((sum, turn) => sum + 1 + turn.paragraphs.length, 0);
+  const firstPrompt = `[data-chatgpt-search-message-ids="${longMessageId({ role: 'user', turn: 0 })}"]`;
+  const firstReply = `[data-chatgpt-search-message-ids="${longMessageId({ role: 'assistant', turn: 0 })}"]`;
+
+  await test.step('the page holds only the turns in view, and ☑ ticks every part of every turn while ChatGPT is slow, then comes back', async () => {
+    await expect.poll(() => chat.locator(PART_BOX).count()).toBeGreaterThan(0);
+    expect(await chat.locator('[data-turn-key]').count()).toBeLessThan(LONG_TURNS.length);
+    await expect(chat.locator(firstPrompt)).toHaveCount(0);
+    const start = await scrollTop();
+    const normalMountMs = await scroller.getAttribute('data-cde-mount-ms');
+    if (normalMountMs === null) throw new Error('the long chat has no data-cde-mount-ms');
+    // A busy machine: ChatGPT puts the turns of a new place into the page seconds after a scroll.
+    await scroller.evaluate((element, mountMs) => {
+      element.setAttribute('data-cde-mount-ms', mountMs);
+    }, String(LONG_BUSY_MOUNT_MS));
+
+    await chat.locator(CHAT_SELECT).click();
+    await expect(chat.locator(CHAT_SELECT)).toBeEnabled({ timeout: 100_000 });
+    await scroller.evaluate((element, mountMs) => {
+      element.setAttribute('data-cde-mount-ms', mountMs);
+    }, normalMountMs);
+    await expect(chat.locator(ACTION_BAR)).toContainText(`${String(totalParts)} parts selected`);
+    // ChatGPT's list was read with the tab's access token, and every message on it was met: ☑ shows
+    // what it has to say before it comes back, so a warning would be on screen now.
+    expect(run.chatDataRequests.filter((request) => request.url === LONG_CHAT_DATA_URL)).toEqual([
+      { url: LONG_CHAT_DATA_URL, authorized: true },
+    ]);
+    expect(await chat.locator(CHAT_TOAST, { hasText: "Could not read this chat's list" }).count()).toBe(0);
+    expect(await chat.locator(CHAT_TOAST, { hasText: 'could not be reached' }).count()).toBe(0);
+    expect(Math.abs((await scrollTop()) - start)).toBeLessThanOrEqual(2);
+    await expect(chat.locator(firstPrompt)).toHaveCount(0);
+  });
+
+  await test.step('the first turn comes back ticked when scrolled to, as new elements; one paragraph is unticked', async () => {
+    await scroller.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    await expect(chat.locator(firstPrompt)).toHaveCount(1);
+    await expect(await boxBeside(chat, { anchorSelector: firstPrompt, boxClass: 'cde-part-box' })).toBeChecked();
+    await expect(await boxBeside(chat, { anchorSelector: firstReply, boxClass: 'cde-response-box' })).toBeChecked();
+    await (
+      await boxBeside(chat, { anchorSelector: `${firstReply} p:nth-child(2)`, boxClass: 'cde-part-box' })
+    ).uncheck();
+    await expect(chat.locator(ACTION_BAR)).toContainText(`${String(totalParts - 1)} parts selected`);
+    await chat.screenshot({ path: `${ARTIFACT_ROOT}/q1-long-chat-first-turn-ticked.png` });
+  });
+
+  await test.step('from the bottom, Send to editor reads the ticked turns out of the page; every message arrives in order', async () => {
+    await scroller.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await expect(chat.locator(firstPrompt)).toHaveCount(0);
+    await expect(chat.locator(ACTION_BAR)).toContainText(`${String(totalParts - 1)} parts selected`);
+
+    await chat.locator(PART_ACTION, { hasText: 'Send to editor' }).click();
+    await expect(
+      chat.locator(CHAT_TOAST, { hasText: `Sent ${String(LONG_TURNS.length * 2)} clips to the editor` }),
+    ).toBeVisible({ timeout: 30_000 });
+    await expect(editor.locator(BLOCKS)).toHaveCount(LONG_TURNS.length * 2);
+    await expect(chat.locator(ACTION_BAR)).toBeHidden();
+
+    const doc = (await storedWorkspace(editor)).docs[0];
+    if (doc === undefined) throw new Error('the workspace has no document');
+    const expected = LONG_TURNS.flatMap((turn, index) => [
+      turn.prompt,
+      (index === 0 ? turn.paragraphs.filter((_paragraph, at) => at !== 1) : turn.paragraphs).join('\n\n'),
+    ]);
+    expect(doc.blocks.map((block) => block.markdown)).toEqual(expected);
+    expect(doc.blocks.map((block) => (block.origin.kind === 'chatgpt' ? block.origin.messageId : 'manual'))).toEqual(
+      LONG_TURNS.flatMap((_turn, turn) => [
+        longMessageId({ role: 'user', turn }),
+        longMessageId({ role: 'assistant', turn }),
+      ]),
+    );
+  });
+
+  await test.step('the open-tabs drawer lists the messages the page holds, at once, without scrolling the chat or asking ChatGPT for it', async () => {
+    // The chat stays on screen, as in a window beside the editor's, where a walk through it could run.
+    await chat.bringToFront();
+    // Whatever turn ChatGPT was still putting in after Send's walk came back has arrived.
+    const mountMs = Number(await scroller.getAttribute('data-cde-mount-ms'));
+    if (!Number.isFinite(mountMs)) throw new Error('the long chat has no data-cde-mount-ms');
+    await chat.waitForTimeout(mountMs * 2);
+    const pageIds = (): Promise<string[]> =>
+      scroller
+        .locator('[data-chatgpt-search-message-ids]')
+        .evaluateAll((units) =>
+          units.map((unit) => {
+            const ids = unit.getAttribute('data-chatgpt-search-message-ids');
+            if (ids === null) throw new Error('a message of the long chat lost its ids');
+            return ids;
+          }),
+        );
+    const inPage = await pageIds();
+    expect(inPage.length).toBeGreaterThan(0);
+    expect(inPage.length).toBeLessThan(LONG_TURNS.length * 2);
+    const start = await scrollTop();
+    const dataRequests = run.chatDataRequests.length;
+
+    await editor.locator('#ed-open-tabs').click();
+    const section = editor.locator('.ed-tab').filter({ hasText: LONG_PAGE.title });
+    await expect(section.locator('li.ed-msg')).toHaveCount(inPage.length);
+    await expect(section.locator('.ed-tab-error')).toHaveCount(0);
+    await section.getByRole('button', { name: 'Add all responses' }).click();
+    const replies = inPage.filter((id) => LONG_TURNS.some((_turn, turn) => id === longMessageId({ role: 'assistant', turn })));
+    await expect(editor.locator(BLOCKS)).toHaveCount(LONG_TURNS.length * 2 + replies.length);
+    const doc = (await storedWorkspace(editor)).docs[0];
+    if (doc === undefined) throw new Error('the workspace has no document');
+    expect(
+      doc.blocks
+        .slice(LONG_TURNS.length * 2)
+        .map((block) => (block.origin.kind === 'chatgpt' ? block.origin.messageId : 'manual')),
+    ).toEqual(replies);
+    expect(await pageIds()).toEqual(inPage);
+    expect(await scrollTop()).toBe(start);
+    expect(run.chatDataRequests).toHaveLength(dataRequests);
+    expect(await chat.locator(CHAT_TOAST, { hasText: 'Reading the whole chat' }).count()).toBe(0);
+  });
+});
+
+/**
+ * A reply ChatGPT drew as a card of boxes arrives as a card: no SVG block or source view under its
+ * arrows, its first two boxes side by side, its painted box painted with the ink that reads on it.
+ */
+test('cards: a ChatGPT card arrives laid out as on the page, in Light, in Night and on paper, and resizes', async () => {
+  const chat = await openChatPage(run, CARD_PAGE);
+  const editor = await openEditor(run);
+  const card = editor.locator(`${BLOCKS} .cd-card`);
+  const painted = card.locator('.cd-card-painted');
+  /** The arrows between the boxes, not the one on the painted box. */
+  const arrows = card.locator(':scope > .cd-card-box:not(.cd-card-painted)');
+
+  await test.step('clipping the reply brings its card, stored as fenced divs', async () => {
+    await chat.bringToFront();
+    await chat.locator(`#${CARD_INTRO_ID}`).hover();
+    await chat.locator(OVERLAY_BUTTON, { hasText: 'Clip' }).click();
+    await expect(chat.locator(CHAT_TOAST, { hasText: SENT_ONE_CLIP })).toBeVisible();
+    await editor.bringToFront();
+    await expect(editor.locator(BLOCKS)).toHaveCount(1);
+    const markdown = (await storedWorkspace(editor)).docs[0]?.blocks[0]?.markdown;
+    if (markdown === undefined) throw new Error('the clip did not reach the workspace');
+    expect(markdown.startsWith(`${CARD_INTRO_TEXT}\n\n::::: {.card .border}\n:::: {.grid columns=2}\n`)).toBe(true);
+    expect(markdown).toContain(`::: {.box .center .dark fill="${CARD_PAINT_HEX}"}`);
+    expect(markdown).not.toContain('```svg');
+  });
+
+  await test.step('its first two boxes sit side by side, its arrows are small pictures, with no source view', async () => {
+    await expect(card).toBeVisible();
+    await expect(editor.locator(`${BLOCKS} .cd-svg, ${BLOCKS} .cd-svg-source`)).toHaveCount(0);
+    const firstBoxes = card.locator('.cd-card-grid').first().locator(':scope > .cd-card-box');
+    await expect(firstBoxes).toHaveCount(2);
+    const [left, right] = await Promise.all([firstBoxes.nth(0).boundingBox(), firstBoxes.nth(1).boundingBox()]);
+    if (left === null || right === null) throw new Error('a box of the grid is not laid out');
+    expect(Math.abs(left.y - right.y)).toBeLessThan(1);
+    expect(right.x).toBeGreaterThanOrEqual(left.x + left.width);
+    await expect(firstBoxes.nth(0)).toContainText(CARD_FIRST_BOXES[0]);
+    await expect(firstBoxes.nth(1)).toContainText(CARD_FIRST_BOXES[1]);
+    // The formula in a shaded box is math, not its source in dollars.
+    await expect(card.locator('.cd-card-surface .katex')).toHaveCount(1);
+    await expect(card).not.toContainText('$');
+    // In Light, each arrow shows its light-ink copy at its own 16 px.
+    await expect(arrows.locator(LIGHT_INK_COPY)).toHaveCount(2);
+    for (const copy of await arrows.locator(LIGHT_INK_COPY).all()) {
+      expect((await svgImageFacts(copy)).naturalWidth).toBe(16);
+    }
+    await expect(arrows.locator(NIGHT_INK_COPY).first()).toBeHidden();
+    // A row's text wraps inside the row, beside its icon, and every icon there keeps its 16 px, the one
+    // in the text too.
+    const row = card.locator('.cd-card-row');
+    await expect(row).toContainText(CARD_ROW_TEXT);
+    const rowFacts = await row.evaluate((node: Element, sentence: string) => {
+      const label = [...node.children].find((child) => child.textContent !== null && child.textContent.includes(sentence));
+      if (label === undefined) throw new Error('the row lost its text');
+      const box = node.getBoundingClientRect();
+      return { overflow: node.scrollWidth - node.clientWidth, labelRight: label.getBoundingClientRect().right, rowRight: box.right, labelHeight: label.getBoundingClientRect().height };
+    }, CARD_ROW_TEXT);
+    expect(rowFacts.overflow).toBeLessThanOrEqual(0);
+    expect(rowFacts.labelRight).toBeLessThanOrEqual(rowFacts.rowRight);
+    expect(rowFacts.labelHeight).toBeGreaterThan(30);
+    const rowIcons = await row.locator(LIGHT_INK_COPY).all();
+    expect(rowIcons).toHaveLength(2);
+    for (const rowIcon of rowIcons) {
+      const box = await rowIcon.boundingBox();
+      if (box === null) throw new Error('an icon of the row is not laid out');
+      expect(box.width).toBe(16);
+    }
+    // A box outside the card is spaced from what follows it as a paragraph is.
+    const alone = editor.locator(`${BLOCKS} .cd-content > .cd-card-box`);
+    await expect(alone).toHaveText(CARD_ALONE_TEXT);
+    const after = editor.locator(`${BLOCKS} .cd-content > p`, { hasText: CARD_OUTRO_TEXT });
+    const [aloneBox, afterBox] = await Promise.all([alone.boundingBox(), after.boundingBox()]);
+    if (aloneBox === null || afterBox === null) throw new Error('the box or the paragraph after it is not laid out');
+    expect(afterBox.y - (aloneBox.y + aloneBox.height)).toBeGreaterThan(10);
+    await card.scrollIntoViewIfNeeded();
+    await editor.screenshot({ path: `${ARTIFACT_ROOT}/q1-card-light.png`, fullPage: true });
+  });
+
+  await test.step('the painted box keeps its paint and draws in light ink, its icon too, whichever the theme', async () => {
+    const paintFacts = (): Promise<{ background: string; color: string; linkColor: string; printColorAdjust: string }> =>
+      painted.evaluate((node) => {
+        const style = getComputedStyle(node);
+        const link = node.querySelector('a');
+        if (link === null) throw new Error('the painted box lost its link');
+        return { background: style.backgroundColor, color: style.color, linkColor: getComputedStyle(link).color, printColorAdjust: style.printColorAdjust };
+      });
+    const PAINT = { background: CARD_PAINT_RGB, color: 'rgb(255, 255, 255)', linkColor: 'rgb(255, 255, 255)', printColorAdjust: 'exact' };
+    await expect(painted).toContainText(CARD_RESULT_TEXT);
+    await expect(painted.locator('a')).toHaveText(CARD_LINK_TEXT);
+    expect(await paintFacts()).toEqual(PAINT);
+    await expect(painted.locator(NIGHT_INK_COPY)).toBeVisible();
+    await expect(painted.locator(LIGHT_INK_COPY)).toBeHidden();
+
+    await editor.locator('#ed-theme').selectOption('dark');
+    await expect.poll(() => themeAttribute(editor)).toBe('dark');
+    expect(await paintFacts()).toEqual(PAINT);
+    await expect(painted.locator(NIGHT_INK_COPY)).toBeVisible();
+    await expect(arrows.locator(NIGHT_INK_COPY).first()).toBeVisible();
+    await expect(arrows.locator(LIGHT_INK_COPY).first()).toBeHidden();
+    expect(await brightness(editor, `${BLOCKS} .cd-card-surface`, 'backdrop')).toBeLessThan(DARK_BELOW);
+    await editor.screenshot({ path: `${ARTIFACT_ROOT}/q2-card-night.png`, fullPage: true });
+
+    // Paper is light whatever the theme; the painted box keeps its paint there too.
+    await editor.emulateMedia({ media: 'print' });
+    expect(await paintFacts()).toEqual(PAINT);
+    await expect(arrows.locator(LIGHT_INK_COPY).first()).toBeVisible();
+    expect(await brightness(editor, `${BLOCKS} .cd-card-surface`, 'backdrop')).toBeGreaterThan(LIGHT_ABOVE);
+    // Backgrounds off, as a print dialog starts: the painted box keeps its paint all the same.
+    await editor.pdf({ path: `${ARTIFACT_ROOT}/q3-card-print.pdf`, printBackground: false });
+    await editor.emulateMedia({ media: 'screen' });
+  });
+
+  await test.step('the corner handle resizes the whole card, and a double-click gives it the full width back', async () => {
+    const storedSource = async (): Promise<string> => {
+      const markdown = (await storedWorkspace(editor)).docs[0]?.blocks[0]?.markdown;
+      if (markdown === undefined) throw new Error('the clip left the workspace');
+      return markdown;
+    };
+    const before = await storedSource();
+    const handle = editor.locator('#ed-doc-area .ed-picture-handle');
+    await card.getByText(CARD_FIRST_BOXES[0], { exact: true }).hover();
+    await expect(handle).toBeVisible();
+    const [cardBox, handleBox] = await Promise.all([card.boundingBox(), handle.boundingBox()]);
+    if (cardBox === null || handleBox === null) throw new Error('the card or its handle has no box');
+    // The handle sits on the card's corner, not on a box or an icon inside it.
+    expect(Math.abs(handleBox.x + handleBox.width - (cardBox.x + cardBox.width))).toBeLessThan(1.5);
+    expect(Math.abs(handleBox.y + handleBox.height - (cardBox.y + cardBox.height))).toBeLessThan(1.5);
+
+    const column = await card.evaluate((node: Element) => {
+      const content = node.parentElement;
+      if (content === null) return 0;
+      const style = getComputedStyle(content);
+      return content.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    });
+    expect(Math.abs(cardBox.width - column)).toBeLessThan(1);
+    const dx = Math.round(column * 0.6) - cardBox.width;
+    const expected = Math.round(((cardBox.width + dx) / column) * 100);
+    await editor.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
+    await editor.mouse.down();
+    await editor.mouse.move(handleBox.x + handleBox.width / 2 + dx, handleBox.y + handleBox.height / 2, { steps: 5 });
+    await expect(handle).toHaveText(`${String(expected)}%`);
+    await editor.mouse.up();
+
+    await expect.poll(storedSource).toBe(before.replace('::::: {.card .border}', `::::: {.card .border width=${String(expected)}%}`));
+    const drawnWidth = async (): Promise<number> => card.evaluate((node: Element) => node.getBoundingClientRect().width);
+    expect(Math.abs((await drawnWidth()) - (column * expected) / 100)).toBeLessThan(1);
+    // Its boxes still sit side by side in the narrower card.
+    const firstBoxes = card.locator('.cd-card-grid').first().locator(':scope > .cd-card-box');
+    const [left, right] = await Promise.all([firstBoxes.nth(0).boundingBox(), firstBoxes.nth(1).boundingBox()]);
+    if (left === null || right === null) throw new Error('a box of the grid is not laid out');
+    expect(Math.abs(left.y - right.y)).toBeLessThan(1);
+    await editor.screenshot({ path: `${ARTIFACT_ROOT}/q4-card-resized.png`, fullPage: true });
+    // Grabbing the handle focused it, and it follows the redrawn card.
+    await expect(handle).toBeFocused();
+
+    // The exported file draws the card at the same share of its column, frame and padding included.
+    await downloadExport(editor, { menuItemId: 'ed-export-doc-html', saveAs: exported.cardHtml });
+    const reader = await run.context.newPage();
+    await reader.goto(`file://${exported.cardHtml}`, { waitUntil: 'load' });
+    const share = await reader.locator('.cd-card').evaluate((node: Element) => {
+      const content = node.parentElement;
+      if (content === null) throw new Error('the exported card has no column');
+      const style = getComputedStyle(content);
+      return node.getBoundingClientRect().width / (content.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight));
+    });
+    expect(Math.abs(share - expected / 100)).toBeLessThan(0.005);
+    await reader.close();
+    await editor.bringToFront();
+
+    await card.getByText(CARD_FIRST_BOXES[0], { exact: true }).hover();
+    await expect(handle).toBeVisible();
+    await handle.dblclick();
+    await expect.poll(storedSource).toBe(before);
+    expect(Math.abs((await drawnWidth()) - column)).toBeLessThan(1);
+  });
+
+  await test.step("a row's own picture is a share of the row: its handle writes that share, and the row keeps its text inside", async () => {
+    const storedSource = async (): Promise<string> => {
+      const markdown = (await storedWorkspace(editor)).docs[0]?.blocks[0]?.markdown;
+      if (markdown === undefined) throw new Error('the clip left the workspace');
+      return markdown;
+    };
+    const rowFacts = (row: Locator): Promise<{ width: number; overflow: number; lastRight: number; right: number }> =>
+      row.evaluate((node: Element) => {
+        const style = getComputedStyle(node);
+        const last = node.lastElementChild;
+        if (last === null) throw new Error('the row is empty');
+        return {
+          width: node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+          overflow: node.scrollWidth - node.clientWidth,
+          lastRight: last.getBoundingClientRect().right,
+          right: node.getBoundingClientRect().right - parseFloat(style.paddingRight),
+        };
+      });
+    const before = await storedSource();
+    const row = card.locator('.cd-card-row');
+    // The copy of the icon on screen, whichever theme the story left on.
+    const icon = row.locator(':scope > .cd-card-picture > img:visible');
+    await expect(icon).toHaveCount(1);
+    const handle = editor.locator('#ed-doc-area .ed-picture-handle');
+    // The handle comes up over a picture this small, so the pointer is moved without waiting for the
+    // icon to be the topmost element under it.
+    await icon.hover({ force: true });
+    await expect(handle).toBeVisible();
+    const [iconBox, handleBox] = await Promise.all([icon.boundingBox(), handle.boundingBox()]);
+    if (iconBox === null || handleBox === null) throw new Error('the icon or its handle has no box');
+    const { width: rowWidth } = await rowFacts(row);
+    const dx = Math.round(rowWidth * 0.2) - iconBox.width;
+    const expected = Math.round(((iconBox.width + dx) / rowWidth) * 100);
+    await editor.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
+    await editor.mouse.down();
+    await editor.mouse.move(handleBox.x + handleBox.width / 2 + dx, handleBox.y + handleBox.height / 2, { steps: 5 });
+    await expect(handle).toHaveText(`${String(expected)}%`);
+    await editor.mouse.up();
+    const attribute = `{width=${String(expected)}%}`;
+    await expect.poll(storedSource).toContain(attribute);
+    expect((await storedSource()).replace(attribute, '')).toBe(before);
+    // Drawn at that share of the row, its text still beside it inside the row.
+    const drawn = await icon.boundingBox();
+    if (drawn === null) throw new Error('the resized icon is not laid out');
+    expect(Math.abs(drawn.width - (rowWidth * expected) / 100)).toBeLessThan(1);
+    const resized = await rowFacts(row);
+    expect(resized.overflow).toBeLessThanOrEqual(0);
+    expect(resized.lastRight).toBeLessThanOrEqual(resized.right + 0.5);
+    await icon.hover({ force: true });
+    await expect(handle).toBeVisible();
+    await handle.dblclick();
+    await expect.poll(storedSource).toBe(before);
+    await expect.poll(async () => (await icon.boundingBox())?.width).toBe(16);
+
+    // Pictures in rows of a block of their own: one wider than the row, alone and in a line of text,
+    // drawn no wider than it; a linked picture and a drawing at their share of the row, the drawing's
+    // source kept out of the row; and a picture the row squeezes below its share, whose arrow key steps
+    // from the share its Markdown gives it.
+    const svgUri = (svg: string): string => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    const wideDrawing = svgUri('<svg xmlns="http://www.w3.org/2000/svg" width="900" height="60"><rect width="900" height="60" fill="#888"/></svg>');
+    const smallDrawing = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#48d"/></svg>';
+    await editor.locator('#ed-add-text').click();
+    const rowsBlock = editor.locator(BLOCKS).last();
+    await rowsBlock
+      .locator('textarea.ed-source')
+      .fill(
+        [
+          `::: {.row}\n![wide](${wideDrawing})\n\nText beside a very wide picture.\n:::`,
+          `::: {.row}\nAn icon ![wide](${wideDrawing}) in text\n\nText beside it.\n:::`,
+          `::: {.row}\n[![linked](${svgUri(smallDrawing)}){width=20%}](https://example.com/)\n\nText beside a linked picture.\n:::`,
+          `::: {.row}\n\`\`\`svg {width=20%}\n${smallDrawing}\n\`\`\`\n\nText beside a drawing.\n:::`,
+          `::: {.row}\n![squeezed](${wideDrawing}){width=100%}\n\nSupercalifragilistic expialidocious text\n\nAnother pneumonoultramicroscopic part\n:::`,
+        ].join('\n\n'),
+      );
+    await rowsBlock.getByRole('button', { name: 'Finish editing (Ctrl+Enter or Esc)' }).click();
+    const rows = rowsBlock.locator('.cd-card-row');
+    await expect(rows).toHaveCount(5);
+    const drawnIn = async (row: Locator): Promise<{ picture: number; row: { width: number; overflow: number; lastRight: number; right: number } }> => {
+      const picture = row.locator('img:visible');
+      await expect(picture).toHaveCount(1);
+      const box = await picture.boundingBox();
+      if (box === null) throw new Error('a picture of a row is not laid out');
+      return { picture: box.width, row: await rowFacts(row) };
+    };
+    for (const at of [0, 1]) {
+      const wide = await drawnIn(rows.nth(at));
+      expect(wide.row.overflow).toBeLessThanOrEqual(0);
+      expect(wide.picture).toBeLessThanOrEqual(wide.row.width);
+      expect(wide.row.lastRight).toBeLessThanOrEqual(wide.row.right + 0.5);
+    }
+    for (const at of [2, 3]) {
+      const shared = await drawnIn(rows.nth(at));
+      expect(Math.abs(shared.picture - shared.row.width * 0.2)).toBeLessThan(1);
+    }
+    await expect(rows.nth(3).locator('.cd-svg-source')).toBeHidden();
+    const squeezed = await drawnIn(rows.nth(4));
+    expect(squeezed.picture).toBeLessThan(squeezed.row.width * 0.9);
+    const rowsSource = async (): Promise<string> => {
+      const markdown = (await storedWorkspace(editor)).docs[0]?.blocks.at(-1)?.markdown;
+      if (markdown === undefined) throw new Error('the block of rows left the workspace');
+      return markdown;
+    };
+    await rows.nth(4).locator('img:visible').hover({ force: true });
+    await expect(handle).toBeVisible();
+    await handle.focus();
+    await editor.keyboard.press('ArrowLeft');
+    await expect.poll(rowsSource).toContain(`![squeezed](${wideDrawing}){width=95%}`);
   });
 });
 

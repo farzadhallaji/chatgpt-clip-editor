@@ -15,9 +15,16 @@
  *
  * Picture sizes: `{width=NN%}` right after an image, or in the info string of an SVG fence
  * (```` ```svg {width=NN%} ````), draws the picture at that share of the column's width — the
- * attribute syntax Pandoc reads too. Every picture a block can size — an image, an SVG fence, a raw
- * SVG block — carries `data-cd-picture="N"`, its number in the block, and `withPictureWidth` rewrites
+ * attribute syntax Pandoc reads too; a card takes `width=NN%` among its attributes. Everything a
+ * block can size — an image, an SVG fence, a raw SVG block, a card — carries `data-cd-picture="N"`, its number in the block, and `withPictureWidth` rewrites
  * the Markdown of picture N; one numbering (`collectPictures`) serves both.
+ *
+ * Cards. A fenced div as Pandoc writes it — `::: {.box .border}` … `:::`, nested to any depth — is a
+ * `<div>` around the blocks inside it. Four classes make it a part of a card, the layout ChatGPT draws
+ * some replies in: `card` (a panel), `grid` (equal columns, `columns=N`), `box` and `row` (its
+ * contents side by side); `border`, `surface` (the shaded fill), `center`, and `fill="#rrggbb"` with
+ * `dark` (a painted box, drawn in light ink) dress one up. See `DivLayout`; static/document.css draws
+ * the `cd-card*` classes, and ./latex.ts writes the same layout. Any other div draws nothing of its own.
  */
 
 import DOMPurify from 'dompurify';
@@ -108,6 +115,11 @@ export const NIGHT_TEXT_INK = '#e3e5e9';
  */
 const LIGHT_INK_CLASS = 'cd-light-ink';
 const NIGHT_INK_CLASS = 'cd-night-ink';
+/**
+ * The class of a paragraph of a row that is a picture and nothing else (see `isPicturePart`): the
+ * stylesheet lays its picture out as the row's part itself.
+ */
+const PICTURE_PART_CLASS = 'cd-card-picture';
 
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 const XLINK_NAMESPACE = 'http://www.w3.org/1999/xlink';
@@ -125,6 +137,66 @@ export const PICTURE_NUMBER_ATTRIBUTE = 'data-cd-picture';
 export const TOKEN_MATH_INLINE = 'cd_math_inline';
 export const TOKEN_MATH_DISPLAY = 'cd_math_display';
 export const TOKEN_SVG = 'cd_svg';
+export const TOKEN_DIV_OPEN = 'cd_div_open';
+export const TOKEN_DIV_CLOSE = 'cd_div_close';
+
+/** The parts of a card a fenced div can be, each named by a class of the same name. */
+const DIV_KINDS = ['card', 'grid', 'box', 'row'] as const;
+export type DivKind = (typeof DIV_KINDS)[number];
+
+/**
+ * What a fenced div draws, read off its attributes: the part of a card its first kind class names,
+ * or nothing of its own (`kind: null`). `columns` is a grid's number of equal columns, null for the
+ * single column a grid has without one. `fill` is a box's own paint, as `#rrggbb`; `dark` says that
+ * paint is dark, so what is on it is drawn in light ink, and is never true without a `fill`. `sizable`
+ * marks a card no other part of a card holds: only such a card takes a width, as a picture does
+ * (inside a grid or a row its parent decides its width).
+ */
+export type DivLayout = {
+  kind: DivKind | null;
+  columns: number | null;
+  border: boolean;
+  surface: boolean;
+  center: boolean;
+  fill: string | null;
+  dark: boolean;
+  sizable: boolean;
+  /** A sizable card's `width=NN%`: its share of the column, 1 to 100, or null for all of it. */
+  widthPercent: number | null;
+};
+
+/** The class of each part of a card in the rendered HTML (see static/document.css). */
+const DIV_KIND_CLASSES: Readonly<Record<DivKind, string>> = {
+  card: 'cd-card',
+  grid: 'cd-card-grid',
+  box: 'cd-card-box',
+  row: 'cd-card-row',
+};
+
+/** A grid draws at most this many columns; a larger `columns=` is not read. */
+const MAX_GRID_COLUMNS = 12;
+
+/**
+ * A fenced div's opening line, as Pandoc reads one: three or more colons, then its attributes — in
+ * braces, or one bare word that is its class — then, optionally, more colons.
+ */
+const DIV_OPENING = /^(:{3,})[ \t]*(\{.*\}|[A-Za-z_][\w-]*)(?:[ \t]+:+)?[ \t]*$/;
+/** A fenced div's closing line: three or more colons and nothing else. It closes the innermost div. */
+const DIV_CLOSING = /^:{3,}[ \t]*$/;
+/** One attribute inside the braces: `.class`, `#id`, or `key=value` with the value bare or quoted. */
+const DIV_ATTRIBUTE = /[ \t]*(?:\.([A-Za-z_][\w-]*)|#([A-Za-z_][\w:.-]*)|([A-Za-z_][\w.-]*)=(?:"([^"]*)"|'([^']*)'|([^\s"'}]+)))/y;
+/** A code fence's opening line; a backtick fence's info string holds no backtick. */
+const CODE_FENCE_OPENING = /^(`{3,}|~{3,})(.*)$/;
+const CODE_FENCE_CLOSING = /^(`{3,}|~{3,})[ \t]*$/;
+/** A list marker that may start a line: a bullet, or a number and its `.` or `)`, then space. */
+const LIST_MARKER = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t])/;
+/** A thematic break, which markdown-it reads before a list: `- - -` is a rule, not three items. */
+const THEMATIC_BREAK = /^([-*_])[ \t]*(?:\1[ \t]*){2,}$/;
+/** markdown-it's tab stops, and the most columns of space after a list marker that it counts. */
+const TAB_WIDTH = 4;
+const MOST_SPACE_AFTER_MARKER = 4;
+/** The paint a box may name: `#rgb` or `#rrggbb`. */
+const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 
 const CHAR_DOLLAR = 0x24;
 const CHAR_BACKSLASH = 0x5c;
@@ -169,7 +241,10 @@ type PictureRef =
   /** `lines`: the source lines the image's inline content came from — for a table cell, its row. */
   | { kind: 'image'; token: Token; lines: [number, number] | null; span: ImageSpan | null }
   | { kind: 'fence'; token: Token }
-  | { kind: 'svgBlock'; token: Token };
+  /** `inDivsOnly`: no container but fenced divs holds it, so a fence around it needs no markers. */
+  | { kind: 'svgBlock'; token: Token; inDivsOnly: boolean }
+  /** A card, sized as a picture is: its opening line holds its `width=NN%`. */
+  | { kind: 'card'; token: Token };
 
 /** The number and width the renderer rules give a picture's token. */
 type PictureMark = { number: number; widthPercent: number | null };
@@ -181,6 +256,10 @@ type PictureMark = { number: number; widthPercent: number | null };
  */
 const imageSpans = new WeakMap<Token[], Map<number, ImageSpan>>();
 const pictureMarks = new WeakMap<Token, PictureMark>();
+/** The layout of every fenced div a parse opened, by its opening token. */
+const divLayouts = new WeakMap<Token, DivLayout>();
+/** The opening token of every paragraph that is a part of a row of its own. */
+const rowParagraphs = new WeakSet<Token>();
 
 const md = buildParser();
 installStyleHook();
@@ -229,6 +308,13 @@ export function parseParts(text: string): { tokens: Token[]; linkTargets: Readon
     tokens: tokens.filter((token) => token.type !== 'reference_definition'),
     linkTargets: new Map(env.references === undefined ? [] : Object.entries(env.references)),
   };
+}
+
+/** The layout of the fenced div `token` opens, as the parse that made the token read it. */
+export function divLayoutOf(token: Token): DivLayout {
+  const layout = divLayouts.get(token);
+  if (layout === undefined) throw new Error(`a "${token.type}" token opens no fenced div this parser read`);
+  return layout;
 }
 
 /** The form in which labels that name the same link definition are equal. */
@@ -282,6 +368,21 @@ export function withPictureWidth(input: { markdown: string; number: number; widt
   }
   const token = picture.token;
   const map = token.map;
+  if (picture.kind === 'card') {
+    const opening = map === null ? undefined : lines[map[0]];
+    const markupAt = opening === undefined ? -1 : opening.indexOf(token.markup);
+    const match = opening === undefined || markupAt === -1 ? null : DIV_OPENING.exec(opening.slice(markupAt));
+    if (map === null || opening === undefined || match === null || match[1] === undefined || match[2] === undefined) {
+      throw cannotResize('a card', '::: {.card width=50%}');
+    }
+    const spec = match[2];
+    const written: DivAttribute[] | null = spec.startsWith('{') ? divAttributes(spec.slice(1, -1)) : [{ kind: 'class', name: spec, text: `.${spec}` }];
+    if (written === null) throw cannotResize('a card', '::: {.card width=50%}');
+    const kept = written.filter((part) => !(part.kind === 'value' && part.key === 'width')).map((part) => part.text);
+    const attributes = [...kept, attribute.replace(/[{}]/g, '')].filter((part) => part.length > 0).join(' ');
+    lines[map[0]] = `${opening.slice(0, markupAt)}${match[1]} {${attributes}}`;
+    return lines.join('\n');
+  }
   if (picture.kind === 'fence') {
     const opening = map === null ? undefined : lines[map[0]];
     const markupAt = opening === undefined ? -1 : opening.indexOf(token.markup);
@@ -292,8 +393,9 @@ export function withPictureWidth(input: { markdown: string; number: number; widt
     return lines.join('\n');
   }
   if (input.widthPercent === null) return text;
-  // Inside a quote or a list the fence would need the container's markers on every line.
-  if (map === null || token.level !== 0) throw cannotResize('an SVG drawing', '```svg {width=50%}');
+  // Inside a quote or a list the fence would need the container's markers on every line; a fenced
+  // div's lines carry none.
+  if (map === null || !picture.inDivsOnly) throw cannotResize('an SVG drawing', '```svg {width=50%}');
   const fence = '`'.repeat(Math.max(3, longestBacktickRun(token.content) + 1));
   lines.splice(map[0], map[1] - map[0], `${fence}svg ${attribute}`, ...lines.slice(map[0], map[1]), fence);
   return lines.join('\n');
@@ -304,9 +406,13 @@ function collectPictures(tokens: readonly Token[]): PictureRef[] {
   const pictures: PictureRef[] = [];
   // markdown-it gives a table cell's inline token no lines of its own; its row's `tr_open` has them.
   let lastLines: [number, number] | null = null;
+  // The types of the containers open around the token at hand.
+  const open: string[] = [];
   for (const token of tokens) {
     if (token.map !== null) lastLines = token.map;
-    if (token.type === TOKEN_SVG) pictures.push({ kind: 'svgBlock', token });
+    if (token.nesting === -1) open.pop();
+    if (token.type === TOKEN_SVG) pictures.push({ kind: 'svgBlock', token, inDivsOnly: open.every((type) => type === TOKEN_DIV_OPEN) });
+    else if (token.type === TOKEN_DIV_OPEN && divLayoutOf(token).sizable) pictures.push({ kind: 'card', token });
     else if (token.type === 'fence' && fenceIsSvg(token)) pictures.push({ kind: 'fence', token });
     else if (token.type === 'inline' && token.children !== null) {
       const spans = imageSpans.get(token.children);
@@ -317,6 +423,7 @@ function collectPictures(tokens: readonly Token[]): PictureRef[] {
         pictures.push({ kind: 'image', token: child, lines, span: span === undefined ? null : span });
       });
     }
+    if (token.nesting === 1) open.push(token.type);
   }
   return pictures;
 }
@@ -324,6 +431,7 @@ function collectPictures(tokens: readonly Token[]): PictureRef[] {
 function pictureWidth(picture: PictureRef): number | null {
   if (picture.kind === 'image') return picture.span === null ? null : picture.span.widthPercent;
   if (picture.kind === 'svgBlock') return null;
+  if (picture.kind === 'card') return divLayoutOf(picture.token).widthPercent;
   const match = WIDTH_ATTRIBUTE.exec(picture.token.info);
   return match === null ? null : widthPercentOf(match[1]);
 }
@@ -411,6 +519,11 @@ function buildParser(): InstanceType<typeof MarkdownIt> {
   parser.block.ruler.before('table', 'cd_math_block', mathBlock, {
     alt: ['paragraph', 'reference', 'blockquote', 'list'],
   });
+  // No rule of markdown-it's own claims a line of colons; in the alt chains, a div's opening line
+  // ends the paragraph, quote or list above it, as a code fence's does.
+  parser.block.ruler.before('fence', 'cd_div', fencedDiv, {
+    alt: ['paragraph', 'reference', 'blockquote', 'list'],
+  });
 
   parser.renderer.rules[TOKEN_MATH_INLINE] = (tokens, idx) =>
     renderMath(tokenAt(tokens, idx).content, false);
@@ -422,6 +535,17 @@ function buildParser(): InstanceType<typeof MarkdownIt> {
   parser.renderer.rules[TOKEN_SVG] = (tokens, idx) => {
     const token = tokenAt(tokens, idx);
     return `${renderSvg(token.content, markOf(token))}\n`;
+  };
+  parser.renderer.rules[TOKEN_DIV_OPEN] = (tokens, idx) => {
+    const token = tokenAt(tokens, idx);
+    const mark = pictureMarks.get(token);
+    return divOpeningHtml(divLayoutOf(token), mark === undefined ? null : mark);
+  };
+  parser.renderer.rules[TOKEN_DIV_CLOSE] = () => '</div>\n';
+  parser.renderer.rules['paragraph_open'] = (tokens, idx, options, _env, renderer) => {
+    const token = tokenAt(tokens, idx);
+    if (rowParagraphs.has(token) && isPicturePart(tokens.slice(idx, idx + 3))) token.attrSet('class', PICTURE_PART_CLASS);
+    return renderer.renderToken(tokens, idx, options);
   };
   const imageRule = parser.renderer.rules['image'];
   if (imageRule === undefined) throw new Error('markdown-it has no image renderer rule to extend');
@@ -458,6 +582,39 @@ function buildParser(): InstanceType<typeof MarkdownIt> {
 /** A fence's language: the first word of its info string. */
 function fenceLanguage(token: Token): string {
   return firstWord(md.utils.unescapeAll(token.info).trim());
+}
+
+/**
+ * What may stand around a picture in a paragraph that is only pictures: a link, emphasis, the line
+ * breaks and spaces between them.
+ */
+const PICTURE_WRAPPERS: ReadonlySet<string> = new Set([
+  'softbreak',
+  'link_open',
+  'link_close',
+  'em_open',
+  'em_close',
+  'strong_open',
+  'strong_close',
+  's_open',
+  's_close',
+]);
+
+/**
+ * Whether `tokens`, one part of a row, are a picture and nothing else: a paragraph holding only
+ * pictures, linked or emphasised or not, or an SVG drawing. Such a part is laid out as its picture,
+ * whose width is a share of the row rather than of the part.
+ */
+export function isPicturePart(tokens: readonly Token[]): boolean {
+  const [first, inline, last] = tokens;
+  if (first === undefined) return false;
+  if (tokens.length === 1) return first.type === TOKEN_SVG || (first.type === 'fence' && fenceIsSvg(first));
+  if (tokens.length !== 3 || first.type !== 'paragraph_open' || inline?.type !== 'inline' || last?.type !== 'paragraph_close') return false;
+  const children = inline.children === null ? [] : inline.children;
+  return (
+    children.some((child) => child.type === 'image') &&
+    children.every((child) => child.type === 'image' || PICTURE_WRAPPERS.has(child.type) || (child.type === 'text' && child.content.trim() === ''))
+  );
 }
 
 /** A fence is drawn as SVG when it says so or when what it holds is an SVG document. */
@@ -850,6 +1007,299 @@ function skipDoctype(text: string, from: number): number {
   return subsetEnd === -1 ? -1 : skipPast(text, subsetEnd, '>');
 }
 
+// --- fenced divs -----------------------------------------------------------------------------
+
+/** What a div's opening line says: its colons, and its classes and `key=value` pairs. */
+type DivOpening = { markup: string; classes: string[]; values: Map<string, string> };
+
+/**
+ * A fenced div: its opening line, the blocks inside it, parsed as any others, and the line that
+ * closes it. One whose closing line is missing is no div; its lines stay text.
+ */
+function fencedDiv(state: StateBlock, startLine: number, endLine: number, silent: boolean): boolean {
+  const frame = divFrame(state, startLine);
+  if (indentOf(state, startLine) - frame >= 4) return false;
+  const opening = divOpening(lineText(state, startLine));
+  if (opening === null) return false;
+  const closingLine = divClosingLine({ state, startLine, endLine, frame });
+  if (closingLine === null) return false;
+  if (silent) return true;
+
+  const open = state.push(TOKEN_DIV_OPEN, 'div', 1);
+  open.markup = opening.markup;
+  open.map = [startLine, closingLine + 1];
+  const layout = layoutOf(opening);
+  divLayouts.set(open, layout);
+  const firstInside = state.tokens.length;
+  // markdown-it's own rules stop at `lineMax`, the paragraph rule among them.
+  const outerLineMax = state.lineMax;
+  state.lineMax = closingLine;
+  state.md.block.tokenize(state, startLine + 1, closingLine);
+  state.lineMax = outerLineMax;
+  if (layout.kind !== null) {
+    // A card held by a part of a card is sized by that part, not by a width of its own.
+    for (const token of state.tokens.slice(firstInside)) {
+      const held = token.type === TOKEN_DIV_OPEN ? divLayouts.get(token) : undefined;
+      if (held !== undefined && held.sizable) divLayouts.set(token, { ...held, sizable: false, widthPercent: null });
+      if (layout.kind === 'row' && token.type === 'paragraph_open' && token.level === open.level + 1) rowParagraphs.add(token);
+    }
+  }
+  const close = state.push(TOKEN_DIV_CLOSE, 'div', -1);
+  close.markup = lineText(state, closingLine).trim();
+  close.map = [closingLine, closingLine + 1];
+  state.line = closingLine + 1;
+  return true;
+}
+
+/** The opening of a fenced div `text` is, or null when it is none. */
+function divOpening(text: string): DivOpening | null {
+  const match = DIV_OPENING.exec(text);
+  if (match === null || match[1] === undefined || match[2] === undefined) return null;
+  const spec = match[2];
+  if (!spec.startsWith('{')) return { markup: match[1], classes: [spec], values: new Map() };
+  const attributes = divAttributes(spec.slice(1, -1));
+  if (attributes === null) return null;
+  const opening: DivOpening = { markup: match[1], classes: [], values: new Map() };
+  for (const attribute of attributes) {
+    if (attribute.kind === 'class') opening.classes.push(attribute.name);
+    if (attribute.kind === 'value') opening.values.set(attribute.key, attribute.value);
+  }
+  return opening;
+}
+
+/** One attribute of a div as written (`text`), and what it says: a class, an id, or a value. */
+type DivAttribute = { text: string } & ({ kind: 'class'; name: string } | { kind: 'id' } | { kind: 'value'; key: string; value: string });
+
+/** The attributes between a div's braces, in order, or null when `body` is not a list of them. */
+function divAttributes(body: string): DivAttribute[] | null {
+  const attributes: DivAttribute[] = [];
+  let at = 0;
+  while (body.slice(at).trim().length > 0) {
+    DIV_ATTRIBUTE.lastIndex = at;
+    const attribute = DIV_ATTRIBUTE.exec(body);
+    if (attribute === null) return null;
+    at = DIV_ATTRIBUTE.lastIndex;
+    const [written, className, , key, doubleQuoted, singleQuoted, bare] = attribute;
+    const text = written.trim();
+    if (className !== undefined) {
+      attributes.push({ kind: 'class', name: className, text });
+      continue;
+    }
+    if (key === undefined) {
+      attributes.push({ kind: 'id', text });
+      continue;
+    }
+    const value = [doubleQuoted, singleQuoted, bare].find((candidate) => candidate !== undefined);
+    if (value === undefined) throw new Error(`the attribute "${key}" of a div was read without its value`);
+    attributes.push({ kind: 'value', key, value, text });
+  }
+  return attributes;
+}
+
+/**
+ * The closing lines the searches of one parse found, by the container they searched in: its nesting
+ * level, the column its lines are read from, its parent and its end line. A search reads only the lines after the one it starts on,
+ * and markdown-it rewrites a line (dropping a quote's markers or a list item's marker) only once it
+ * has got to that line, putting it back when done with it; so in one container the lines after any
+ * line read the same at every search, and one search answers for every div it saw open outside any
+ * list item. A block of many divs that never close is so read once rather than once for each.
+ */
+const divSearches = new WeakMap<StateBlock, Map<string, Map<number, number | null>>>();
+
+/**
+ * The column a div opening on `line` is read from: the block indent, or for a line indented less (a
+ * lazy line after a list item's text, which ends the item when it opens a block) the block indent of
+ * what holds the list, as markdown-it reads a list opening there; the line's own indent when that is
+ * less again.
+ */
+function divFrame(state: StateBlock, line: number): number {
+  const indent = indentOf(state, line);
+  if (indent >= state.blkIndent) return state.blkIndent;
+  return state.listIndent >= 0 && state.listIndent <= indent ? state.listIndent : indent;
+}
+
+/**
+ * A search for the end of the div opening on `startLine`, before `endLine`, the lines read from
+ * column `frame` (see `divFrame`).
+ */
+type DivSearch = { state: StateBlock; startLine: number; endLine: number; frame: number };
+
+/**
+ * The line that closes the div opening on `startLine`: the first line of colons that no div opened
+ * after it closes first. Null when no line closes it.
+ */
+function divClosingLine(search: DivSearch): number | null {
+  const { state, startLine } = search;
+  const container = `${String(state.level)} ${String(search.frame)} ${state.parentType} ${String(search.endLine)}`;
+  const parse = divSearches.get(state);
+  const searches = parse === undefined ? new Map<string, Map<number, number | null>>() : parse;
+  if (parse === undefined) divSearches.set(state, searches);
+  const remembered = searches.get(container);
+  const known = remembered === undefined ? undefined : remembered.get(startLine);
+  if (known !== undefined) return known;
+  const closings = divClosings(search);
+  if (remembered === undefined) searches.set(container, closings);
+  else for (const [line, closing] of closings) remembered.set(line, closing);
+  const closing = closings.get(startLine);
+  if (closing === undefined) throw new Error(`the search for the end of the div on line ${String(startLine)} lost it`);
+  return closing;
+}
+
+/**
+ * What a search has open at a line, innermost last: divs, and the list items it saw start. `base` is
+ * the column the part's lines start at, from the search's frame: a list item's content column, and
+ * for a div that of the container it opened in. `fresh` marks a div that opened outside any list item, so
+ * that its own search would start just as this one stood.
+ */
+type OpenPart = { kind: 'div'; line: number; base: number; fresh: boolean } | { kind: 'item'; base: number };
+
+/**
+ * The closing line of the div opening on `startLine`, and of every div that opened outside a list
+ * item before it closed, null for one that never does. A line of colons inside a code fence is code.
+ * A list item holds the lines indented to its content, which is where a div or a code fence opened in
+ * it closes; a line indented less ends the item and anything still open in it, and a closing line in
+ * an item that opened no div is the item's text. The search ends where the container the div is in
+ * ends.
+ */
+function divClosings(search: DivSearch): Map<number, number | null> {
+  const { state, startLine, endLine, frame } = search;
+  const closings = new Map<number, number | null>();
+  const settle = (part: OpenPart, closing: number | null): void => {
+    if (part.kind === 'div' && part.fresh) closings.set(part.line, closing);
+  };
+  const open: OpenPart[] = [{ kind: 'div', line: startLine, base: 0, fresh: true }];
+  let codeFence: { marker: string; length: number; depth: number } | null = null;
+  for (let line = startLine + 1; line < endLine && open.length > 0; line++) {
+    if (state.isEmpty(line)) continue;
+    const indent = indentOf(state, line) - frame;
+    if (indent < 0) break;
+    // The first part opened at base 0, so this ends list items only, and what opened in them.
+    for (let part = open[open.length - 1]; part !== undefined && part.base > indent; part = open[open.length - 1]) {
+      open.pop();
+      settle(part, null);
+    }
+    if (codeFence !== null && codeFence.depth > open.length) codeFence = null;
+    const container = open[open.length - 1];
+    if (container === undefined) throw new Error('the search for the end of a div lost the div itself');
+    if (indent - container.base >= 4) continue;
+    const text = lineText(state, line);
+    if (codeFence !== null) {
+      const closing = CODE_FENCE_CLOSING.exec(text);
+      if (closing !== null && closing[1] !== undefined && closing[1].charAt(0) === codeFence.marker && closing[1].length >= codeFence.length) {
+        codeFence = null;
+      }
+      continue;
+    }
+    const items = listItemsOf({ text, column: indentOf(state, line), tabShift: tabShiftOf(state, line) });
+    for (const column of items.columns) open.push({ kind: 'item', base: column - frame });
+    const rest = items.rest;
+    const fence = CODE_FENCE_OPENING.exec(rest);
+    if (fence !== null && fence[1] !== undefined && fence[2] !== undefined && !(fence[1].startsWith('`') && fence[2].includes('`'))) {
+      codeFence = { marker: fence[1].charAt(0), length: fence[1].length, depth: open.length };
+      continue;
+    }
+    const inner = open[open.length - 1];
+    if (inner === undefined) throw new Error('the search for the end of a div lost the div itself');
+    if (rest === text && DIV_CLOSING.test(text)) {
+      if (inner.kind === 'div') {
+        open.pop();
+        settle(inner, line);
+      }
+      continue;
+    }
+    if (divOpening(rest) !== null) open.push({ kind: 'div', line, base: inner.base, fresh: open.every((part) => part.kind === 'div') });
+  }
+  for (const part of open) settle(part, null);
+  return closings;
+}
+
+/**
+ * The list items a line starts and the text after their markers, `text` being the line after its
+ * indent and `column` where it starts. Each item is the column its content starts at, as markdown-it
+ * counts it: a tab runs to the next tab stop (`tabShift` columns off, inside a quote), and more than
+ * `MOST_SPACE_AFTER_MARKER` columns of space after a marker, or none before the line ends, count as
+ * one, what follows being the content's own indent. A thematic break starts none.
+ */
+function listItemsOf(input: { text: string; column: number; tabShift: number }): { columns: number[]; rest: string } {
+  const columns: number[] = [];
+  if (THEMATIC_BREAK.test(input.text)) return { columns, rest: input.text };
+  let rest = input.text;
+  let column = input.column;
+  for (let marker = LIST_MARKER.exec(rest); marker !== null; marker = LIST_MARKER.exec(rest)) {
+    const markerEnd = column + marker[0].length;
+    let offset = markerEnd;
+    let at = marker[0].length;
+    for (let char = rest.charAt(at); char === ' ' || char === '\t'; char = rest.charAt(at)) {
+      offset += char === '\t' ? TAB_WIDTH - ((offset + input.tabShift) % TAB_WIDTH) : 1;
+      at += 1;
+    }
+    if (at >= rest.length || offset - markerEnd > MOST_SPACE_AFTER_MARKER) {
+      column = markerEnd + 1;
+      rest = rest.slice(marker[0].length + 1);
+    } else {
+      column = offset;
+      rest = rest.slice(at);
+    }
+    columns.push(column);
+  }
+  return { columns, rest };
+}
+
+function layoutOf(opening: DivOpening): DivLayout {
+  const kind = DIV_KINDS.find((candidate) => opening.classes.includes(candidate));
+  if (kind === undefined) {
+    return { kind: null, columns: null, border: false, surface: false, center: false, fill: null, dark: false, sizable: false, widthPercent: null };
+  }
+  const fillText = opening.values.get('fill');
+  const fill = fillText !== undefined && HEX_COLOR.test(fillText) ? sixDigitHex(fillText.toLowerCase()) : null;
+  const columnsText = opening.values.get('columns');
+  const columns = columnsText !== undefined && /^\d{1,2}$/.test(columnsText) ? Number(columnsText) : null;
+  return {
+    kind,
+    columns: kind === 'grid' && columns !== null && columns >= 1 && columns <= MAX_GRID_COLUMNS ? columns : null,
+    border: opening.classes.includes('border'),
+    surface: opening.classes.includes('surface'),
+    center: opening.classes.includes('center'),
+    fill,
+    dark: fill !== null && opening.classes.includes('dark'),
+    sizable: kind === 'card',
+    widthPercent: kind === 'card' ? cardWidthPercent(opening.values.get('width')) : null,
+  };
+}
+
+/** The share of the column a card's `width=NN%` asks for, or null when it asks for none we read. */
+function cardWidthPercent(text: string | undefined): number | null {
+  const match = text === undefined ? null : /^(\d{1,3})%$/.exec(text);
+  return match === null ? null : widthPercentOf(match[1]);
+}
+
+/** `#rgb` as `#rrggbb`; `#rrggbb` as it is. */
+function sixDigitHex(color: string): string {
+  if (color.length === 7) return color;
+  return `#${[...color.slice(1)].map((digit) => digit + digit).join('')}`;
+}
+
+/**
+ * The start tag of a fenced div: a part of a card wears its classes and its own style; a card also
+ * its number among the pictures (`mark`), and its width.
+ */
+function divOpeningHtml(layout: DivLayout, mark: PictureMark | null): string {
+  if (layout.kind === null) return '<div>\n';
+  const classes = [DIV_KIND_CLASSES[layout.kind]];
+  if (layout.border) classes.push('cd-card-border');
+  if (layout.surface) classes.push('cd-card-surface');
+  if (layout.center) classes.push('cd-card-center');
+  if (layout.fill !== null) classes.push('cd-card-painted');
+  if (layout.dark) classes.push('cd-card-dark');
+  const styles: string[] = [];
+  if (layout.columns !== null) styles.push(`grid-template-columns: repeat(${String(layout.columns)}, minmax(0, 1fr))`);
+  if (layout.fill !== null) styles.push(`background-color: ${layout.fill}`);
+  if (mark !== null && mark.widthPercent !== null) styles.push(widthStyle(mark.widthPercent));
+  const style = styles.length === 0 ? '' : ` style="${styles.join('; ')}"`;
+  const number = mark === null ? '' : ` ${PICTURE_NUMBER_ATTRIBUTE}="${String(mark.number)}"`;
+  return `<div class="${classes.join(' ')}"${number}${style}>\n`;
+}
+
 // --- shared helpers --------------------------------------------------------------------------
 
 function tokenAt(tokens: Token[], idx: number): Token {
@@ -868,6 +1318,13 @@ function lineText(state: StateBlock, line: number): string {
     throw new Error(`markdown-it has no line ${line} in this block`);
   }
   return state.src.slice(begin + shift, end);
+}
+
+/** How many columns off markdown-it's tab stops `line` is: what a quote's markers took of a tab. */
+function tabShiftOf(state: StateBlock, line: number): number {
+  const shift = state.bsCount[line];
+  if (shift === undefined) throw new Error(`markdown-it has no tab shift for line ${line}`);
+  return shift;
 }
 
 function indentOf(state: StateBlock, line: number): number {

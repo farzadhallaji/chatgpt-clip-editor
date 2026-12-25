@@ -34,6 +34,8 @@
   /* A picture can be black on a transparent canvas, so on screen it keeps a sheet of paper under
      it. See `.cd-content img`, the one rule that puts it there. */
   --cd-image-paper: transparent;
+  /* The shaded fill of a box in a card (`.cd-card-surface`). */
+  --cd-card-surface: #f3f4f6;
 
   /* Night palette: the values the two rules below put into the properties above. */
   --cd-night-page: #14161a;
@@ -52,6 +54,12 @@
   --cd-night-error-bg: #3b2224;
   --cd-night-error-border: #5d3034;
   --cd-night-image-paper: #f4f5f6;
+  --cd-night-card-surface: #262a31;
+
+  /* The ink on a box painted a colour of its own (`.cd-card-painted`), whichever the palette: dark on
+     a light paint, light on a dark one. */
+  --cd-card-ink: #1a1a1a;
+  --cd-card-dark-ink: #ffffff;
 
   /* Which copy of a picture drawn in currentColor is on screen (see `.cd-content img.cd-night-ink`):
      the light-ink copy here and on paper, the night-ink copy under the night palette. */
@@ -81,6 +89,7 @@
     --cd-error-bg: var(--cd-night-error-bg);
     --cd-error-border: var(--cd-night-error-border);
     --cd-image-paper: var(--cd-night-image-paper);
+    --cd-card-surface: var(--cd-night-card-surface);
     --cd-light-ink-display: none;
     --cd-night-ink-display: inline;
     color-scheme: dark;
@@ -106,6 +115,7 @@
     --cd-error-bg: var(--cd-night-error-bg);
     --cd-error-border: var(--cd-night-error-border);
     --cd-image-paper: var(--cd-night-image-paper);
+    --cd-card-surface: var(--cd-night-card-surface);
     --cd-light-ink-display: none;
     --cd-night-ink-display: inline;
     color-scheme: dark;
@@ -357,6 +367,156 @@
   padding: 0.4em 0.6em;
 }
 
+/* A card, the layout ChatGPT draws some replies in (fenced divs, see src/render/markdown.ts): a panel
+   of boxes, grids of equal columns and rows side by side. The parts of a card space what is in them
+   with gaps, so their own children keep no margins. A part's width, as a card's corner handle sets it,
+   holds its padding and frame, in an exported file as in the editor. */
+.cd-card,
+.cd-card-box,
+.cd-card-row {
+  display: flex;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.cd-card,
+.cd-card-box {
+  flex-direction: column;
+}
+
+.cd-card {
+  gap: 0.5rem;
+  margin: 0 0 0.9em;
+  padding: 1rem;
+  border-radius: 1rem;
+}
+
+.cd-card-box {
+  gap: 0.25rem;
+}
+
+/* A part of a card that stands outside any card is spaced as a paragraph is; inside one, the card's
+   gaps space it. */
+.cd-card-box,
+.cd-card-grid,
+.cd-card-row {
+  margin: 0 0 0.9em;
+}
+
+.cd-card-grid {
+  display: grid;
+  gap: 1rem 0.75rem;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.cd-card-row {
+  flex-direction: row;
+  gap: 0.5rem;
+}
+
+/* In a row, the parts of a card share the width; anything else takes what it holds, text wrapping
+   when the row is short of room. A part that is only a picture (`.cd-card-picture`, linked or
+   emphasised or not, or an SVG drawing) is laid out as the picture itself: its own size, or the share
+   of the row its width gives, and never wider than the row. Text gives way first, down to its longest
+   word, and a picture only after that — the text's shrink factor dwarfs the picture's. A picture in a
+   line of text is no wider than its part, as anywhere; the words around it keep the part at least as
+   wide as a small icon, so the icon keeps its size. A drawing's source, for editing, is in the
+   block's Markdown: in a row it would be a part of its own. */
+.cd-card-row > * {
+  flex: 0 1000000 auto;
+}
+
+.cd-card-row > .cd-card-picture,
+.cd-card-row > .cd-card-picture :not(img),
+.cd-card-row > .cd-svg {
+  display: contents;
+}
+
+.cd-card-row > .cd-svg > .cd-svg-source {
+  display: none;
+}
+
+.cd-content .cd-card-row > .cd-card-picture img,
+.cd-content .cd-card-row > .cd-svg > img {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.cd-card-row > .cd-card,
+.cd-card-row > .cd-card-box,
+.cd-card-row > .cd-card-grid,
+.cd-card-row > .cd-card-row {
+  flex: 1 1 0;
+}
+
+.cd-content .cd-card > *,
+.cd-content .cd-card-box > *,
+.cd-content .cd-card-grid > *,
+.cd-content .cd-card-row > * {
+  margin: 0;
+}
+
+.cd-card-box.cd-card-border,
+.cd-card-box.cd-card-surface,
+.cd-card-box.cd-card-painted,
+.cd-card-row.cd-card-border,
+.cd-card-row.cd-card-surface,
+.cd-card-row.cd-card-painted {
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.6rem;
+}
+
+.cd-card-border {
+  border: 1px solid var(--cd-rule);
+}
+
+/* A shaded or painted box keeps its fill on paper too, where browsers otherwise drop backgrounds. */
+.cd-card-surface {
+  background: var(--cd-card-surface);
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+
+.cd-card-painted {
+  color: var(--cd-card-ink);
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+
+.cd-card-painted.cd-card-dark {
+  color: var(--cd-card-dark-ink);
+}
+
+/* Above the printed page's link colour too. */
+.cd-content .cd-card-painted a {
+  color: inherit;
+}
+
+/* Centred across: a box's blocks left to right, a row's parts top to bottom, as ChatGPT aligns them. */
+.cd-card-center {
+  align-items: center;
+  text-align: center;
+}
+
+/* On a painted box, a picture drawn in currentColor shows the copy in its ink, whichever the palette:
+   the night-ink copy on a dark paint, the light-ink one on a light paint. */
+.cd-content .cd-card-painted img.cd-light-ink {
+  display: inline;
+}
+
+.cd-content .cd-card-painted img.cd-night-ink {
+  display: none;
+}
+
+.cd-content .cd-card-dark img.cd-light-ink {
+  display: none;
+}
+
+.cd-content .cd-card-dark img.cd-night-ink {
+  display: inline;
+}
+
 /* Table of contents of an export that holds more than one document. */
 .cd-toc {
   max-width: var(--cd-doc-width);
@@ -428,7 +588,9 @@
   .cd-svg,
   .cd-content pre,
   .cd-content tr,
-  .cd-content img {
+  .cd-content img,
+  .cd-card-box,
+  .cd-card-row {
     break-inside: avoid;
     page-break-inside: avoid;
   }

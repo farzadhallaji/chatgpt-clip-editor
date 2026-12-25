@@ -306,6 +306,96 @@ describe('a ChatGPT widget whose data URL is only partly escaped', () => {
   });
 });
 
+/**
+ * The arrow icon ChatGPT puts between the steps of a flow chart it draws out of boxes. It used to
+ * come back as an SVG block of its own, with an "SVG source" view under every arrow.
+ */
+describe('an icon in a ChatGPT reply: page -> markdown -> picture', () => {
+  const ARROW_ICON =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="currentColor"' +
+    ' data-d-component="icon"><path d="M12 18 6 12h12z"/></svg>';
+
+  it('renders the arrow as a small picture in both inks, with no SVG block and no source view', () => {
+    const turn = proseTurn(`<div><p>Step one</p></div><div>${ARROW_ICON}</div><div><p>Step two</p></div>`);
+    const root = parse(renderMarkdown(messageToMarkdown(turn, { kind: 'whole' }).markdown));
+    expect(root.querySelector('.cd-svg')).toBe(null);
+    expect(root.querySelector('.cd-svg-source')).toBe(null);
+    expect([...root.querySelectorAll('img')].map((img) => img.className)).toEqual(['cd-light-ink', 'cd-night-ink']);
+    expect(root.textContent?.replace(/\s+/g, ' ').trim()).toBe('Step one Step two');
+  });
+});
+
+/**
+ * A card ChatGPT lays a reply out in (seen 2026-12): framed boxes in a grid of two columns, an arrow
+ * between them and a painted box. It used to come back as its text and arrows one under another.
+ */
+describe('a ChatGPT card: page -> markdown -> card', () => {
+  const ARROW_ICON =
+    '<svg width="1em" height="1em" viewBox="0 0 24 24" fill="currentColor" data-d-component="icon" style="font-size: 16px;"><path d="M12 18 6 12h12z"></path></svg>';
+  const box = (attributes: string, inner: string): string =>
+    `<div data-d-align="center" data-d-component="box" data-d-direction="col" ${attributes}><p data-d-component="text">${inner}</p></div>`;
+  const CARD =
+    '<div data-d-component="card" data-d-direction="col" data-d-has-border="" style="background-color: var(--color-surface-elevated);">' +
+    '<div data-d-component="grid" style="grid-template-columns: repeat(2, minmax(0px, 1fr));">' +
+    `<div data-d-component="grid-item">${box('data-d-has-border=""', 'North')}</div>` +
+    `<div data-d-component="grid-item">${box('style="background-color: var(--color-surface-secondary);"', 'South')}</div>` +
+    `</div><div data-d-align="center" data-d-component="box" data-d-direction="col">${ARROW_ICON}</div>` +
+    `${box('data-theme="dark" style="background-color: rgb(37, 99, 235);"', 'Result')}</div>`;
+
+  it('renders the boxes side by side in their grid, the arrow small in both inks, the result painted', () => {
+    const root = parse(renderMarkdown(messageToMarkdown(proseTurn(`<p>Before</p>${CARD}`), { kind: 'whole' }).markdown));
+    const card = root.querySelector('.cd-card.cd-card-border');
+    if (card === null) throw new Error('the clip drew no card');
+    const [grid, arrow, result] = [...card.children];
+    if (grid === undefined || arrow === undefined || result === undefined) throw new Error('the card lost a part');
+    expect([grid, arrow, result].map((part) => part.className)).toEqual([
+      'cd-card-grid',
+      'cd-card-box cd-card-center',
+      'cd-card-box cd-card-center cd-card-painted cd-card-dark',
+    ]);
+    expect(grid.getAttribute('style')).toBe('grid-template-columns: repeat(2, minmax(0, 1fr))');
+    expect([...grid.children].map((cell) => [cell.className, cell.textContent])).toEqual([
+      ['cd-card-box cd-card-border cd-card-center', '\nNorth\n'],
+      ['cd-card-box cd-card-surface cd-card-center', '\nSouth\n'],
+    ]);
+    expect([...arrow.querySelectorAll('img')].map((img) => img.className)).toEqual(['cd-light-ink', 'cd-night-ink']);
+    expect(result.getAttribute('style')).toBe('background-color: #2563eb');
+    expect(root.querySelector('.cd-svg, .cd-svg-source')).toBe(null);
+    expect(root.textContent).not.toContain(':::');
+  });
+
+  it('keeps a card whole round a list whose items start with a box and with code', () => {
+    const listCard =
+      '<div data-d-component="card" data-d-direction="col">' +
+      `<ul><li>${box('data-d-has-border=""', 'In the item')}</li><li><pre><code>alpha()</code></pre></li></ul>` +
+      `<p data-d-component="text">tail</p>${box('', 'Last box')}</div>`;
+    const markdown = messageToMarkdown(proseTurn(listCard), { kind: 'whole' }).markdown;
+    const root = parse(renderMarkdown(markdown));
+    expect(root.children).toHaveLength(1);
+    const card = root.querySelector(':scope > .cd-card');
+    if (card === null) throw new Error('the clip drew no card');
+    expect([...card.children].map((part) => part.tagName)).toEqual(['UL', 'P', 'DIV']);
+    expect(card.querySelector('li > .cd-card-box')?.textContent?.trim()).toBe('In the item');
+    expect(card.querySelector('li code')?.textContent).toBe('alpha()\n');
+    expect(card.querySelector(':scope > .cd-card-box')?.textContent?.trim()).toBe('Last box');
+    expect(root.textContent).not.toContain(':::');
+  });
+
+  it('keeps a card whole round a nested list whose sub-item is a box', () => {
+    const nestedCard =
+      '<div data-d-component="card" data-d-direction="col" data-d-has-border="">' +
+      `<ul><li>Outer<ul><li>${box('data-d-has-border=""', 'In the sub-item')}</li></ul></li></ul>` +
+      '<p data-d-component="text">tail</p></div>';
+    const root = parse(renderMarkdown(messageToMarkdown(proseTurn(nestedCard), { kind: 'whole' }).markdown));
+    expect(root.children).toHaveLength(1);
+    const card = root.querySelector(':scope > .cd-card');
+    if (card === null) throw new Error('the clip drew no card');
+    expect(card.querySelector('li li > .cd-card-box')?.textContent?.trim()).toBe('In the sub-item');
+    expect(card.lastElementChild?.textContent).toBe('tail');
+    expect(root.textContent).not.toContain(':::');
+  });
+});
+
 /** One assistant message whose body is exactly `bodyHtml`, as the page would hold it. */
 function proseTurn(bodyHtml: string): Element {
   document.body.innerHTML =

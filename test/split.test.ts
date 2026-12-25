@@ -98,6 +98,15 @@ describe('splitting into parts', () => {
   });
 });
 
+describe('splitting around a card', () => {
+  const CARD = '::: {.card}\n:::: {.box}\nNorth\n\nSouth\n::::\n\n::: {.box}\nEast\n:::\n:::';
+
+  it('keeps a card in one piece, cut only around it', () => {
+    expect(splitDrawingTheSame(`before\n\n${CARD}\n\nafter`)).toEqual(['before', CARD, 'after']);
+    expect(splitMarkdown(CARD)).toEqual([CARD]);
+  });
+});
+
 describe('splitting a list', () => {
   it('makes every item of a block that is one list a piece, nested lists and paragraphs included', () => {
     expect(splitMarkdown('- one\n  - nested\n\n  a paragraph\n- two\n\n- three')).toEqual([

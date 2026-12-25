@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ThemeChoice, ThemeStorage } from '../src/editor/theme';
 import { NIGHT_TEXT_INK } from '../src/render/markdown';
+import { CARD_FRAME_COLOR, CARD_SURFACE_COLOR } from '../src/render/latex';
 import {
   THEME_ATTRIBUTE,
   THEME_CHOICES,
@@ -381,6 +382,11 @@ describe('static/document.css and the night copy of a picture', () => {
   it('paints it in the night text colour of the palette', () => {
     if (rootRule === undefined) throw new Error('the stylesheet has no :root rule of its own');
     expect(valueIn(rootRule.body, '--cd-night-text')).toBe(NIGHT_TEXT_INK);
+  });
+
+  it("draws a card in the LaTeX in the light palette's frame and shade", () => {
+    if (rootRule === undefined) throw new Error('the stylesheet has no :root rule of its own');
+    expect([valueIn(rootRule.body, '--cd-rule'), valueIn(rootRule.body, '--cd-card-surface')]).toEqual([CARD_FRAME_COLOR, CARD_SURFACE_COLOR]);
   });
 
   it('shows the light-ink copy under the light palette and the night-ink copy under the night one', () => {
