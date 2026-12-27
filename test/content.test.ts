@@ -1704,6 +1704,256 @@ describe('per-part checkboxes', () => {
     expect(scroller.scrollTop).toBe(start);
   }, WALK_MS);
 
+  const NOT_ON_SCREEN_TEXT = 'ChatGPT shows no more of this chat while its tab is not on screen. Bring the tab to the front and try again.';
+
+  /** Waits until ☑ has finished, whichever way it ended. */
+  async function chatSelectDone(timeoutMs: number): Promise<void> {
+    await vi.waitFor(
+      () => {
+        expect(chatSelectButton().disabled).toBe(false);
+      },
+      { timeout: timeoutMs },
+    );
+  }
+
+  /** Calls `start` once, at the walk's first scroll of the chat: the moment it begins waiting for frames. */
+  function onFirstScroll(scroller: HTMLElement, start: () => void): void {
+    const position = Object.getOwnPropertyDescriptor(scroller, 'scrollTop');
+    const readPosition = position?.get;
+    const writePosition = position?.set;
+    if (readPosition === undefined || writePosition === undefined) throw new Error('the chat has no scrollTop to wrap');
+    let started = false;
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: readPosition,
+      set: (value: number) => {
+        writePosition.call(scroller, value);
+        if (started) return;
+        started = true;
+        start();
+      },
+    });
+  }
+
+  /** How far apart Brave drew frames while a walk scrolled a chat heavy with formulas, the tab on screen (2026-12). */
+  const SLOW_FRAME_MS = 1016;
+  /** How long the browser draws that slowly here, from the walk's first scroll. */
+  const SLOW_DRAWING_MS = 3 * SLOW_FRAME_MS;
+
+  it('walks the whole chat with ☑ while the browser draws about one frame a second, the page on screen and free', async () => {
+    const ids = ['r-1', 'r-2', 'r-3', 'r-4', 'r-5', 'r-6'];
+    serveChat(ids);
+    const { scroller } = scrollingChat({ ids, partsEach: 2, messageHeight: 900, hidden: [] });
+    const start = scroller.scrollTop;
+    await liveVisibility();
+    let slowUntil: number | null = null;
+    onFirstScroll(scroller, () => {
+      slowUntil = performance.now() + SLOW_DRAWING_MS;
+    });
+    const drawFrame = window.requestAnimationFrame.bind(window);
+    const frames = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      if (slowUntil === null || performance.now() >= slowUntil) return drawFrame(callback);
+      return window.setTimeout(() => drawFrame(callback), SLOW_FRAME_MS);
+    });
+    try {
+      chatSelectButton().click();
+      await chatSelectDone(WALK_MS);
+    } finally {
+      frames.mockRestore();
+    }
+    expect(slowUntil).not.toBeNull();
+    expect(toastTexts()).not.toContain(NOT_ON_SCREEN_TEXT);
+    expect(overlayRoot().querySelector('.cde-action-count')?.textContent).toBe('12 parts selected');
+    expect(scroller.scrollTop).toBe(start);
+  }, WALK_MS);
+
+  /** How far the fake clock moves at a time, in the tests that run on it. */
+  const FAKE_CLOCK_STEP_MS = 1000;
+
+  /** How long the page goes without a frame here, ChatGPT busy: longer than a covered window is given. */
+  const BUSY_STALL_MS = 20_000;
+  /** ChatGPT's work in that stall: busy this long at a time, then free for FREE_BETWEEN_SPELLS_MS. */
+  const BUSY_SPELL_MS = 2000;
+  const FREE_BETWEEN_SPELLS_MS = 100;
+  /** How long, on the fake clock, the busy walk is given before the test calls ☑ stuck. */
+  const BUSY_GIVE_UP_MS = 300_000;
+  /** How far apart frames come once the page draws again. */
+  const FRAME_MS = 16;
+
+  it('keeps waiting while ChatGPT keeps a visible page busy, with no frame, for longer than a covered window is given, and walks on', async () => {
+    const ids = ['b-1', 'b-2', 'b-3', 'b-4', 'b-5', 'b-6'];
+    serveChat(ids);
+    const { scroller } = scrollingChat({ ids, partsEach: 2, messageHeight: 900, hidden: [] });
+    const start = scroller.scrollTop;
+    await liveVisibility();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const setTimer = window.setTimeout.bind(window);
+    let stallStart: number | null = null;
+    onFirstScroll(scroller, () => {
+      stallStart = performance.now();
+    });
+    // Nothing else runs while ChatGPT works: a timer due in a busy spell runs when the spell ends.
+    const runsAt = (due: number): number => {
+      if (stallStart === null || due >= stallStart + BUSY_STALL_MS) return due;
+      const intoCycle = (due - stallStart) % (BUSY_SPELL_MS + FREE_BETWEEN_SPELLS_MS);
+      return intoCycle < BUSY_SPELL_MS ? due + BUSY_SPELL_MS - intoCycle : due;
+    };
+    const timers = vi.spyOn(window, 'setTimeout').mockImplementation(((handler: TimerHandler, delay: number | undefined, ...args: unknown[]) => {
+      if (delay === undefined) throw new Error('a timer was set with no delay');
+      const now = performance.now();
+      return setTimer(handler, runsAt(now + delay) - now, ...args);
+    }) as typeof window.setTimeout);
+    const frames = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      const now = performance.now();
+      const drawsAt = stallStart === null ? now + FRAME_MS : Math.max(now + FRAME_MS, stallStart + BUSY_STALL_MS);
+      return setTimer(() => {
+        callback(performance.now());
+      }, drawsAt - now);
+    });
+    let waitedMs = 0;
+    try {
+      chatSelectButton().click();
+      while (chatSelectButton().disabled && waitedMs < BUSY_GIVE_UP_MS) {
+        await vi.advanceTimersByTimeAsync(FAKE_CLOCK_STEP_MS);
+        waitedMs += FAKE_CLOCK_STEP_MS;
+      }
+    } finally {
+      frames.mockRestore();
+      timers.mockRestore();
+      vi.useRealTimers();
+    }
+    expect(stallStart).not.toBeNull();
+    expect(chatSelectButton().disabled).toBe(false);
+    expect(waitedMs).toBeGreaterThan(BUSY_STALL_MS);
+    expect(toastTexts()).not.toContain(NOT_ON_SCREEN_TEXT);
+    expect(overlayRoot().querySelector('.cde-action-count')?.textContent).toBe('12 parts selected');
+    expect(scroller.scrollTop).toBe(start);
+  });
+
+  /** How long ChatGPT's page, busy with a chat heavy with formulas, runs nothing else: over a second. */
+  const PAGE_BUSY_MS = 1300;
+  /** How long the reader looks at another tab. */
+  const GLANCE_MS = 150;
+  /** How long after they are back the browser draws the next frame. */
+  const FRAME_AFTER_GLANCE_MS = 100;
+
+  it('goes on with ☑ when the reader looks at another tab for a moment, just as a long ChatGPT task ends', async () => {
+    const ids = ['g-1', 'g-2', 'g-3', 'g-4', 'g-5', 'g-6'];
+    serveChat(ids);
+    const { scroller } = scrollingChat({ ids, partsEach: 2, messageHeight: 900, hidden: [] });
+    const start = scroller.scrollTop;
+    await liveVisibility();
+    let hidden = false;
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+    const setHidden = (to: boolean): void => {
+      hidden = to;
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    let busySince: number | null = null;
+    onFirstScroll(scroller, () => {
+      busySince = performance.now();
+      window.setTimeout(() => {
+        const until = performance.now() + PAGE_BUSY_MS;
+        while (performance.now() < until) {
+          // ChatGPT at work: nothing else runs.
+        }
+        setHidden(true);
+        window.setTimeout(() => {
+          setHidden(false);
+        }, GLANCE_MS);
+      }, 0);
+    });
+    const drawFrame = window.requestAnimationFrame.bind(window);
+    const frames = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      const wait = busySince === null ? 0 : busySince + PAGE_BUSY_MS + GLANCE_MS + FRAME_AFTER_GLANCE_MS - performance.now();
+      if (wait <= 0) return drawFrame(callback);
+      return window.setTimeout(() => drawFrame(callback), wait);
+    });
+    try {
+      chatSelectButton().click();
+      await chatSelectDone(WALK_MS);
+    } finally {
+      frames.mockRestore();
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+    expect(busySince).not.toBeNull();
+    expect(toastTexts()).not.toContain(NOT_ON_SCREEN_TEXT);
+    expect(overlayRoot().querySelector('.cde-action-count')?.textContent).toBe('12 parts selected');
+    expect(scroller.scrollTop).toBe(start);
+  }, WALK_MS);
+
+  /** The longest Brave was seen drawing no frame for a page on screen and free (2026-12). */
+  const LONGEST_FREE_STALL_SEEN_MS = 4500;
+  /** How long, on the fake clock, the covered window is given before the test calls ☑ stuck. */
+  const COVERED_GIVE_UP_MS = 120_000;
+
+  it('waits for a covered window, longer than any stall seen on screen, then stops ☑ saying the tab is not on screen, the chat where it was', async () => {
+    const ids = ['c-1', 'c-2', 'c-3', 'c-4', 'c-5'];
+    serveChat(ids);
+    const { scroller } = scrollingChat({ ids, partsEach: 2, messageHeight: 900, hidden: [] });
+    const start = scroller.scrollTop;
+    await liveVisibility();
+    // Brave draws no frame for a window covered by another, while the page says it is visible.
+    const frames = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 0);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    // The walk scrolls away at once; it scrolls the chat back the moment it stops waiting for a frame.
+    let waitedMs = 0;
+    let scrolledAway = false;
+    let gaveUpAfterMs: number | null = null;
+    try {
+      chatSelectButton().click();
+      while (chatSelectButton().disabled && waitedMs < COVERED_GIVE_UP_MS) {
+        await vi.advanceTimersByTimeAsync(FAKE_CLOCK_STEP_MS);
+        waitedMs += FAKE_CLOCK_STEP_MS;
+        if (scroller.scrollTop !== start) scrolledAway = true;
+        if (scrolledAway && gaveUpAfterMs === null && scroller.scrollTop === start) gaveUpAfterMs = waitedMs;
+      }
+    } finally {
+      vi.useRealTimers();
+      frames.mockRestore();
+    }
+    expect(chatSelectButton().disabled).toBe(false);
+    expect(gaveUpAfterMs).not.toBeNull();
+    expect(gaveUpAfterMs).toBeGreaterThan(LONGEST_FREE_STALL_SEEN_MS);
+    // Told as soon as the walk stops waiting: putting the chat back does not wait for a frame again.
+    expect(waitedMs).toBe(gaveUpAfterMs);
+    expect(document.visibilityState).toBe('visible');
+    expect(toastTexts()).toContain(NOT_ON_SCREEN_TEXT);
+    expect(actionBar().hidden).toBe(true);
+    expect(scroller.scrollTop).toBe(start);
+  });
+
+  /** How soon a hidden tab is told it is not on screen: its whole walk is two waits for a frame. */
+  const HIDDEN_NOTICE_MS = 5000;
+
+  it('tells a hidden tab, whose timers the browser holds back, that it is not on screen within seconds', async () => {
+    const ids = ['h-1', 'h-2', 'h-3', 'h-4', 'h-5'];
+    serveChat(ids);
+    const { scroller } = scrollingChat({ ids, partsEach: 2, messageHeight: 900, hidden: [] });
+    const start = scroller.scrollTop;
+    await liveVisibility();
+    // A hidden tab: no frame, and every timer held back to a second at least, as Chrome holds them.
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    const frames = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 0);
+    const setTimer = window.setTimeout.bind(window);
+    const timers = vi.spyOn(window, 'setTimeout').mockImplementation(((handler: TimerHandler, delay: number | undefined, ...args: unknown[]) => {
+      if (delay === undefined) throw new Error('a timer was set with no delay');
+      return setTimer(handler, Math.max(delay, 1000), ...args);
+    }) as typeof window.setTimeout);
+    try {
+      chatSelectButton().click();
+      await chatSelectDone(HIDDEN_NOTICE_MS);
+    } finally {
+      timers.mockRestore();
+      frames.mockRestore();
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+    expect(document.visibilityState).toBe('visible');
+    expect(toastTexts()).toContain(NOT_ON_SCREEN_TEXT);
+    expect(actionBar().hidden).toBe(true);
+    expect(scroller.scrollTop).toBe(start);
+  }, WALK_MS);
+
   it('drops what ☑ ticked when the boxes are switched off in Settings while it walks the chat', async () => {
     serveChat(['t-1', 't-2', 't-3', 't-4', 't-5']);
     scrollingChat({ ids: ['t-1', 't-2', 't-3', 't-4', 't-5'], partsEach: 2, messageHeight: 900, hidden: [] });

@@ -130,7 +130,8 @@ export function scrollerOf(element: Element): HTMLElement | null {
 /**
  * Scrolls `input.scroller` from the first message to the last, calling `input.visit` once per message,
  * and again, up to `input.extraPasses` times, while messages on the checklist are unmet; then scrolls
- * back to where the reader was — also when it fails.
+ * back to where the reader was — also when it fails; when it fails because the tab is not drawn, without
+ * waiting for a frame again.
  *
  * Throws ThreadNotDrawnError when the browser draws no frame (a background tab, a covered window),
  * and an Error when the top or the end of the thread is not reached within `input.maxMoves` moves,
@@ -142,6 +143,7 @@ export async function walkThread(input: ThreadWalkInput): Promise<ThreadWalkResu
   const fromBottom = lowestScrollTop(scroller) - scroller.scrollTop;
   const anchor = anchorOf(input);
   const progress: Progress = { seen: new Set(), met: new Set(), unidentified: new Set() };
+  let drawn = true;
   try {
     let pass: Pass = { mountWaitMs: input.mountWaitMs };
     for (let extra = 0; ; extra++) {
@@ -151,8 +153,13 @@ export async function walkThread(input: ThreadWalkInput): Promise<ThreadWalkResu
       pass = { mountWaitMs: input.extraPassMountWaitMs };
     }
     return { unidentified: progress.unidentified.size, unmet: unmetIds(input.checklist, progress.met) };
+  } catch (error) {
+    if (error instanceof ThreadNotDrawnError) {
+      drawn = false;
+    }
+    throw error;
   } finally {
-    await restore({ input, fromBottom, anchor });
+    await restore({ input, fromBottom, anchor, drawn });
   }
 }
 
@@ -363,12 +370,20 @@ function nextScrollTop(input: { scroller: HTMLElement; present: readonly Element
 /**
  * Puts the reader back: at the same distance from the bottom of the thread (older history loaded on
  * the way may have made it longer above), then, when the message they were reading is in the page,
- * at the same place of that message. Never throws: it runs after a failed walk too.
+ * at the same place of that message. Never throws: it runs after a failed walk too. After a walk the
+ * browser was not drawing (`drawn` false) it stops at the first step: ChatGPT puts no turns into the
+ * page of a tab not drawn, and waiting for a frame again would only keep the reader waiting as long
+ * again before they are told.
  */
-async function restore(request: { input: ThreadWalkInput; fromBottom: number; anchor: Anchor | null }): Promise<void> {
+async function restore(request: {
+  input: ThreadWalkInput;
+  fromBottom: number;
+  anchor: Anchor | null;
+  drawn: boolean;
+}): Promise<void> {
   const scroller = request.input.scroller;
   scroller.scrollTop = lowestScrollTop(scroller) - request.fromBottom;
-  if (request.anchor === null) return;
+  if (request.anchor === null || !request.drawn) return;
   if (!(await pageShown(request.input, request.input.mountWaitMs))) return;
   const anchor = request.anchor;
   const message = request.input.messages().find((candidate) => request.input.idOf(candidate) === anchor.id);

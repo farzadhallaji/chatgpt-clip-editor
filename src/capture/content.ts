@@ -107,8 +107,22 @@ const NEARBY_MARGIN_PX = 600;
  */
 const PARTS_REFRESH_DEBOUNCE_MS = 150;
 
-/** How long a walk through the chat waits for a drawn frame before it takes the tab as not on screen. */
-const FRAME_WAIT_MS = 1000;
+/**
+ * How long a walk through the chat lets a tab stay hidden with no frame, before the walk takes the tab
+ * as not on screen: the browser draws no hidden tab.
+ */
+const HIDDEN_FRAME_WAIT_MS = 1000;
+/**
+ * How long a walk lets the browser draw no frame for a tab it says is visible, in time the page was
+ * free to draw one in, before the walk takes the tab as not on screen. Brave draws no frame for a
+ * window covered by another, though the page says it is visible (seen 2026-12); a walk whose window
+ * is uncovered within this time goes on. A page on screen can be slow to draw as well: walking a chat
+ * heavy with formulas, Brave drew about one frame a second (1014 to 1017 ms apart, the page free for
+ * up to 850 ms of that), and once none for 4.5 s, nearly all of it free (2026-12).
+ */
+const SHOWN_FRAME_WAIT_MS = 15000;
+/** How often a walk waiting for a frame checks whether the page was free meanwhile. */
+const FRAME_CHECK_MS = 50;
 /**
  * The longest a walk waits after a scroll for ChatGPT to put the turns of the new place into the
  * page. ChatGPT was seen taking 200 to 550 ms (2026-12); a busy machine can make it far slower, and
@@ -1725,16 +1739,56 @@ function historyLoading(scroller: HTMLElement): boolean {
   return false;
 }
 
-/** Resolves true at the next drawn frame, false when none comes within FRAME_WAIT_MS. */
+/**
+ * Resolves true at the next drawn frame; false once the tab has stayed hidden for HIDDEN_FRAME_WAIT_MS,
+ * timed from the browser's word that it is hidden, or once the browser has drawn none for
+ * SHOWN_FRAME_WAIT_MS of time the tab was visible and the page free to draw in.
+ *
+ * Time the page spends busy does not count: ChatGPT's own work held a heavy chat on screen for 8.4 s
+ * without a frame, the page free for 650 ms of it (2026-12). A check every FRAME_CHECK_MS tells busy
+ * time apart: work on the page holds a check back, so a late check counts only the FRAME_CHECK_MS it
+ * asked for. Every check while the tab is visible counts some time, and a hidden tab's own timer ends
+ * the wait, so the wait ends.
+ */
 function nextFrame(): Promise<boolean> {
   return new Promise((resolve) => {
-    const timer = window.setTimeout(() => {
-      resolve(false);
-    }, FRAME_WAIT_MS);
-    window.requestAnimationFrame(() => {
-      window.clearTimeout(timer);
-      resolve(true);
+    let free = 0;
+    let last = performance.now();
+    let check = 0;
+    let hiddenTimer = 0;
+    const finish = (drawn: boolean): void => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(check);
+      window.clearTimeout(hiddenTimer);
+      document.removeEventListener('visibilitychange', watchVisibility);
+      resolve(drawn);
+    };
+    const watchVisibility = (): void => {
+      window.clearTimeout(hiddenTimer);
+      if (document.visibilityState === 'hidden') {
+        hiddenTimer = window.setTimeout(() => {
+          finish(false);
+        }, HIDDEN_FRAME_WAIT_MS);
+      }
+    };
+    const checkFree = (): void => {
+      const now = performance.now();
+      if (document.visibilityState === 'visible') {
+        free += Math.min(now - last, FRAME_CHECK_MS);
+      }
+      last = now;
+      if (free >= SHOWN_FRAME_WAIT_MS) {
+        finish(false);
+        return;
+      }
+      check = window.setTimeout(checkFree, FRAME_CHECK_MS);
+    };
+    const frame = window.requestAnimationFrame(() => {
+      finish(true);
     });
+    check = window.setTimeout(checkFree, FRAME_CHECK_MS);
+    document.addEventListener('visibilitychange', watchVisibility);
+    watchVisibility();
   });
 }
 

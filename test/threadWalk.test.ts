@@ -616,7 +616,7 @@ describe('walkThread', () => {
     expect(result).toEqual({ unidentified: 1, unmet: [] });
   });
 
-  it('stops with ThreadNotDrawnError when the browser draws no frame, and leaves the reader where they were', async () => {
+  it('stops with ThreadNotDrawnError when the browser draws no frame, and leaves the reader where they were without waiting again', async () => {
     const fake = new FakeThread({
       turnHeights: MIXED_TURNS,
       estimatedTurnHeights: MIXED_TURNS,
@@ -630,11 +630,20 @@ describe('walkThread', () => {
     });
     const start = fake.readerPosition;
     const visited: string[] = [];
-    await expect(walkThread(fake.walkInput({ visit: (_message, id) => visited.push(id), checklist: NO_CHECKLIST, extraPasses: 0 }))).rejects.toBeInstanceOf(
-      ThreadNotDrawnError,
-    );
+    const input = fake.walkInput({ visit: (_message, id) => visited.push(id), checklist: NO_CHECKLIST, extraPasses: 0 });
+    let frameWaits = 0;
+    const counted: ThreadWalkInput = {
+      ...input,
+      nextFrame: () => {
+        frameWaits++;
+        return input.nextFrame();
+      },
+    };
+    await expect(walkThread(counted)).rejects.toBeInstanceOf(ThreadNotDrawnError);
     expect(visited).toEqual([]);
     expect(fake.readerPosition).toBe(start);
+    // Once a frame has not come, putting the reader back waits for none.
+    expect(frameWaits).toBe(1);
   });
 
   it('gives up after its last move on a thread that never ends', async () => {
