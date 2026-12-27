@@ -127,15 +127,16 @@ open tabs** drawer offers a **Reload tab** button for it.
   part of every message of the conversation — your prompts as well as the replies. ChatGPT keeps only
   the messages near the screen in the page, so ☑ first asks ChatGPT for the chat's list of messages,
   then scrolls the tab through the whole chat until it has met every message on that list (older
-  history loads on the way), then puts you back where you were reading; keep the tab in front and its
-  window uncovered while it does, as the browser draws nothing in a hidden tab, and Brave nothing in a
-  covered window. When ChatGPT is slow to draw a stretch of
-  the chat, as on a busy computer, ☑ waits for it, and goes through the chat again, waiting longer,
-  for any message it missed; a message it still could not reach is left out and the toast says how
-  many were. When the list cannot be read, ☑ ticks what the scroll reached and says it could not
-  check the chat. Untick what you want to leave out, or press **Clear**; **Send to editor** sends one
-  block per message, in the order of the conversation, and scrolls through the chat again for ticked
-  messages that are no longer near the screen. ☑ is there whenever the part checkboxes are.
+  history loads on the way), then puts you back where you were reading. The browser draws nothing in
+  a hidden tab, and Brave nothing in a covered window, so ChatGPT shows no more of the chat there: if
+  you look at another tab or window meanwhile, ☑ waits, and goes on when you come back. When ChatGPT
+  is slow to draw a stretch of the chat, as on a busy computer, ☑ waits for it, and goes through the
+  chat again, waiting longer, for any message it missed; a message it still could not reach is left
+  out and the toast says how many were. When the list cannot be read, ☑ ticks what the scroll
+  reached and says it could not check the chat. Untick what you want to leave out, or press
+  **Clear**; **Send to editor** sends one block per message, in the order of the conversation, and
+  scrolls through the chat again for ticked messages that are no longer near the screen. ☑ is there
+  whenever the part checkboxes are.
 - A tick stays with its part when you scroll it far away and back, when a reply that is still being
   written grows, and when a long code block shows other lines of its code. A ticked part that now
   says something else loses its tick. A ticked message that is no longer in the conversation (a
@@ -502,10 +503,9 @@ e2e/paths.ts                   every path the suite writes to, from CDE_E2E_ARTI
   and is not drawn; the part boxes and the **Clip** button still work there.
 - Reaching the whole of a long chat means scrolling the tab through it, which takes a few seconds (a
   minute or more on a long chat heavy with formulas, which ChatGPT draws slowly) and needs the tab
-  drawn: in a tab hidden behind others, ☑ stops within about a second and says to bring the tab to
-  the front. A window covered by another window still says it is visible, so there ☑ waits up to 15
-  seconds, not counting time ChatGPT keeps the page busy, for the window to be uncovered, and goes on
-  if it is. A text selection, and **Clip** on a message, take only what ChatGPT has in the page.
+  drawn. While the tab is hidden behind others, or its window covered, ☑ waits; when the browser has
+  drawn nothing for ten minutes, ☑ stops and says to bring the tab to the front. A text selection,
+  and **Clip** on a message, take only what ChatGPT has in the page.
 - The chat's list of messages comes from ChatGPT's own data, read as ChatGPT's page reads it in a
   personal account. A page without a saved chat's address (a new chat before its first reply, a
   temporary chat) has no list, and a chat in a team workspace may need the workspace's account,

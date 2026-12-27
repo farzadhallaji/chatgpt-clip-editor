@@ -108,21 +108,15 @@ const NEARBY_MARGIN_PX = 600;
 const PARTS_REFRESH_DEBOUNCE_MS = 150;
 
 /**
- * How long a walk through the chat lets a tab stay hidden with no frame, before the walk takes the tab
- * as not on screen: the browser draws no hidden tab.
+ * How long a walk through the chat waits for the browser to draw a frame before it takes the tab as
+ * not on screen and stops. The browser draws no tab hidden behind another, Brave no window covered by
+ * another though the page says it is visible, and ChatGPT puts no turns into the page meanwhile; so a
+ * reader who looks at another tab or window while ☑ walks the chat finds the walk going on when they
+ * come back, within this time. A walk through a long chat takes minutes: Brave walked one of over 110
+ * messages heavy with formulas in 90 s, drawing about one frame a second, once none for 8.4 s while
+ * ChatGPT's own work kept the page busy (2026-12).
  */
-const HIDDEN_FRAME_WAIT_MS = 1000;
-/**
- * How long a walk lets the browser draw no frame for a tab it says is visible, in time the page was
- * free to draw one in, before the walk takes the tab as not on screen. Brave draws no frame for a
- * window covered by another, though the page says it is visible (seen 2026-12); a walk whose window
- * is uncovered within this time goes on. A page on screen can be slow to draw as well: walking a chat
- * heavy with formulas, Brave drew about one frame a second (1014 to 1017 ms apart, the page free for
- * up to 850 ms of that), and once none for 4.5 s, nearly all of it free (2026-12).
- */
-const SHOWN_FRAME_WAIT_MS = 15000;
-/** How often a walk waiting for a frame checks whether the page was free meanwhile. */
-const FRAME_CHECK_MS = 50;
+const FRAME_WAIT_MS = 600_000;
 /**
  * The longest a walk waits after a scroll for ChatGPT to put the turns of the new place into the
  * page. ChatGPT was seen taking 200 to 550 ms (2026-12); a busy machine can make it far slower, and
@@ -1739,56 +1733,17 @@ function historyLoading(scroller: HTMLElement): boolean {
   return false;
 }
 
-/**
- * Resolves true at the next drawn frame; false once the tab has stayed hidden for HIDDEN_FRAME_WAIT_MS,
- * timed from the browser's word that it is hidden, or once the browser has drawn none for
- * SHOWN_FRAME_WAIT_MS of time the tab was visible and the page free to draw in.
- *
- * Time the page spends busy does not count: ChatGPT's own work held a heavy chat on screen for 8.4 s
- * without a frame, the page free for 650 ms of it (2026-12). A check every FRAME_CHECK_MS tells busy
- * time apart: work on the page holds a check back, so a late check counts only the FRAME_CHECK_MS it
- * asked for. Every check while the tab is visible counts some time, and a hidden tab's own timer ends
- * the wait, so the wait ends.
- */
+/** Resolves true at the next drawn frame; false once the browser has drawn none for FRAME_WAIT_MS. */
 function nextFrame(): Promise<boolean> {
   return new Promise((resolve) => {
-    let free = 0;
-    let last = performance.now();
-    let check = 0;
-    let hiddenTimer = 0;
-    const finish = (drawn: boolean): void => {
+    const timer = window.setTimeout(() => {
       window.cancelAnimationFrame(frame);
-      window.clearTimeout(check);
-      window.clearTimeout(hiddenTimer);
-      document.removeEventListener('visibilitychange', watchVisibility);
-      resolve(drawn);
-    };
-    const watchVisibility = (): void => {
-      window.clearTimeout(hiddenTimer);
-      if (document.visibilityState === 'hidden') {
-        hiddenTimer = window.setTimeout(() => {
-          finish(false);
-        }, HIDDEN_FRAME_WAIT_MS);
-      }
-    };
-    const checkFree = (): void => {
-      const now = performance.now();
-      if (document.visibilityState === 'visible') {
-        free += Math.min(now - last, FRAME_CHECK_MS);
-      }
-      last = now;
-      if (free >= SHOWN_FRAME_WAIT_MS) {
-        finish(false);
-        return;
-      }
-      check = window.setTimeout(checkFree, FRAME_CHECK_MS);
-    };
+      resolve(false);
+    }, FRAME_WAIT_MS);
     const frame = window.requestAnimationFrame(() => {
-      finish(true);
+      window.clearTimeout(timer);
+      resolve(true);
     });
-    check = window.setTimeout(checkFree, FRAME_CHECK_MS);
-    document.addEventListener('visibilitychange', watchVisibility);
-    watchVisibility();
   });
 }
 

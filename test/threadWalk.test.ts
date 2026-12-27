@@ -48,6 +48,12 @@ type FakeThreadInput = {
    * put into the page, as when something above it shrinks.
    */
   jumpingFrames: Map<number, number>;
+  /**
+   * True for a thread whose last turn stays in the page wherever the view is, as ChatGPT kept the last
+   * turn of a chat at the bottom, far from a view at the top, while that turn's reply was still coming
+   * (seen 2026-12).
+   */
+  keepsLastTurn: boolean;
 };
 
 /** A turn: the height it has in the thread now, and the height it has once drawn. */
@@ -210,19 +216,22 @@ class FakeThread {
   }
 
   /**
-   * Puts exactly the turns that overlap the view at `position` into the page; a turn put back is new
-   * elements, and a turn drawn for the first time takes its drawn height.
+   * Puts exactly the turns that overlap the view at `position` into the page, and the last turn of a
+   * thread that keeps it; a turn put back is new elements, and a turn drawn for the first time takes
+   * its drawn height.
    */
   private render(position: number): void {
     const keep = new Map<number, Element[]>();
     const elements: Element[] = [];
+    const last = this.turns[this.turns.length - 1];
     let top = 0;
     for (const turn of this.turns) {
       if (top + turn.height > position && top < position + VIEW_HEIGHT) {
         turn.height = turn.drawnHeight;
       }
       const bottom = top + turn.height;
-      if (bottom > position && top < position + VIEW_HEIGHT) {
+      const kept = this.input.keepsLastTurn && turn === last;
+      if (kept || (bottom > position && top < position + VIEW_HEIGHT)) {
         const existing = this.mounted.get(turn.key);
         const pair = existing === undefined ? this.messagePair(turn) : existing;
         keep.set(turn.key, pair);
@@ -281,6 +290,7 @@ describe('walkThread', () => {
       drawn: true,
       growPerFrame: 0,
       jumpingFrames: new Map(),
+      keepsLastTurn: false,
     });
     const start = fake.readerPosition;
     const visited: string[] = [];
@@ -306,12 +316,71 @@ describe('walkThread', () => {
       drawn: true,
       growPerFrame: 0,
       jumpingFrames: new Map(),
+      keepsLastTurn: false,
     });
     expect(fake.scroller.scrollTop).toBe(0);
     const visited: string[] = [];
     await walkThread(fake.walkInput({ visit: (_message, id) => visited.push(id), checklist: NO_CHECKLIST, extraPasses: 0 }));
     expect(visited).toEqual(fake.allIds());
     expect(fake.scroller.scrollTop).toBe(0);
+  });
+
+  it('meets every message, in order, when ChatGPT keeps the last turn in the page wherever the view is', async () => {
+    const fake = new FakeThread({
+      turnHeights: MIXED_TURNS,
+      estimatedTurnHeights: MIXED_TURNS,
+      mountLatencyMs: SLOW_MOUNT_MS,
+      reversed: false,
+      olderTurnHeights: [],
+      historyPage: 1,
+      drawn: true,
+      growPerFrame: 0,
+      jumpingFrames: new Map(),
+      keepsLastTurn: true,
+    });
+    const start = fake.readerPosition;
+    const visited: string[] = [];
+    const result = await walkThread(
+      fake.walkInput({
+        visit: (message, id) => {
+          expect(fake.isMounted(message)).toBe(true);
+          visited.push(id);
+        },
+        checklist: { kind: 'ids', ids: fake.allIds(), stopWhenMet: false },
+        extraPasses: 0,
+      }),
+    );
+    expect(result).toEqual({ unidentified: 0, unmet: [] });
+    expect(visited).toEqual(fake.allIds());
+    expect(fake.readerPosition).toBe(start);
+  });
+
+  it('ends at the bottom without waiting on a message the page holds far above the view', async () => {
+    const fake = new FakeThread({
+      turnHeights: MIXED_TURNS,
+      estimatedTurnHeights: MIXED_TURNS,
+      mountLatencyMs: SLOW_MOUNT_MS,
+      reversed: false,
+      olderTurnHeights: [],
+      historyPage: 1,
+      drawn: true,
+      growPerFrame: 0,
+      jumpingFrames: new Map(),
+      keepsLastTurn: false,
+    });
+    const input = fake.walkInput({ visit: () => undefined, checklist: NO_CHECKLIST, extraPasses: 0 });
+    const far = document.createElement('div');
+    far.setAttribute('data-id', 'far');
+    Object.defineProperty(far, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ top: -5 * VIEW_HEIGHT, bottom: -4 * VIEW_HEIGHT, left: 0, right: 800, width: 800, height: VIEW_HEIGHT }),
+    });
+    const lowest = fake.scroller.scrollHeight - VIEW_HEIGHT;
+    const result = await walkThread({
+      ...input,
+      messages: () => (fake.scroller.scrollTop >= lowest ? [far, ...input.messages()] : input.messages()),
+    });
+    expect(result).toEqual({ unidentified: 0, unmet: [] });
   });
 
   it('puts a reader in the middle of the chat back on the same line of the same message', async () => {
@@ -325,6 +394,7 @@ describe('walkThread', () => {
       drawn: true,
       growPerFrame: 0,
       jumpingFrames: new Map(),
+      keepsLastTurn: false,
     });
     fake.readerPosition = 4321;
     await walkThread(fake.walkInput({ visit: () => undefined, checklist: NO_CHECKLIST, extraPasses: 0 }));
@@ -342,6 +412,7 @@ describe('walkThread', () => {
       drawn: true,
       growPerFrame: 0,
       jumpingFrames: new Map(),
+      keepsLastTurn: false,
     });
     const visited: string[] = [];
     await walkThread(fake.walkInput({ visit: (_message, id) => visited.push(id), checklist: NO_CHECKLIST, extraPasses: 0 }));
@@ -362,6 +433,7 @@ describe('walkThread', () => {
       drawn: true,
       growPerFrame: 0,
       jumpingFrames: new Map([[3, 3000]]),
+      keepsLastTurn: false,
     });
     const visited: string[] = [];
     await walkThread(fake.walkInput({ visit: (_message, id) => visited.push(id), checklist: NO_CHECKLIST, extraPasses: 0 }));
@@ -379,6 +451,7 @@ describe('walkThread', () => {
       drawn: true,
       growPerFrame: 0,
       jumpingFrames: new Map(),
+      keepsLastTurn: false,
     });
     const visited: string[] = [];
     const input = fake.walkInput({ visit: (_message, id) => visited.push(id), checklist: NO_CHECKLIST, extraPasses: 0 });
@@ -408,6 +481,7 @@ describe('walkThread', () => {
       drawn: true,
       growPerFrame: 0,
       jumpingFrames: new Map(),
+      keepsLastTurn: false,
     });
     const visited: string[] = [];
     await walkThread(
@@ -431,6 +505,7 @@ describe('walkThread', () => {
       drawn: true,
       growPerFrame: 0,
       jumpingFrames: new Map(),
+      keepsLastTurn: false,
     });
   }
 
@@ -560,6 +635,7 @@ describe('walkThread', () => {
       drawn: true,
       growPerFrame: 0,
       jumpingFrames: new Map(),
+      keepsLastTurn: false,
     });
     fake.readerPosition = 4321;
     const reading = fake.firstSeenId();
@@ -582,6 +658,7 @@ describe('walkThread', () => {
       drawn: true,
       growPerFrame: 0,
       jumpingFrames: new Map(Array.from({ length: 10 }, (_, at) => [at + 3, 3000])),
+      keepsLastTurn: false,
     });
     const visited: string[] = [];
     await expect(walkThread(fake.walkInput({ visit: (_message, id) => visited.push(id), checklist: NO_CHECKLIST, extraPasses: 0 }))).rejects.toThrow(
@@ -602,6 +679,7 @@ describe('walkThread', () => {
       drawn: true,
       growPerFrame: 0,
       jumpingFrames: new Map([[3, 3000]]),
+      keepsLastTurn: false,
     });
     const visited: string[] = [];
     const input = fake.walkInput({ visit: (_message, id) => visited.push(id), checklist: NO_CHECKLIST, extraPasses: 0 });
@@ -627,6 +705,7 @@ describe('walkThread', () => {
       drawn: false,
       growPerFrame: 0,
       jumpingFrames: new Map(),
+      keepsLastTurn: false,
     });
     const start = fake.readerPosition;
     const visited: string[] = [];
@@ -657,6 +736,7 @@ describe('walkThread', () => {
       drawn: true,
       growPerFrame: 3,
       jumpingFrames: new Map(),
+      keepsLastTurn: false,
     });
     const input = fake.walkInput({ visit: () => undefined, checklist: NO_CHECKLIST, extraPasses: 0 });
     await expect(walkThread({ ...input, maxMoves: 12 })).rejects.toThrow(
@@ -675,6 +755,7 @@ describe('walkThread', () => {
       drawn: true,
       growPerFrame: 0,
       jumpingFrames: new Map(),
+      keepsLastTurn: false,
     });
     const input = fake.walkInput({ visit: () => undefined, checklist: NO_CHECKLIST, extraPasses: 0 });
     await expect(walkThread({ ...input, maxMoves: 10 })).rejects.toThrow(

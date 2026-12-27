@@ -3,7 +3,8 @@
  *
  * ChatGPT keeps only the turns near the screen in its page (seen on chatgpt.com in 2026-12: a turn
  * is a question and its reply; at most three turns of a five-turn chat were in the page, and a turn
- * scrolled far away came back as new elements, 200 to 550 ms after the scroll). `walkThread` scrolls
+ * scrolled far away came back as new elements, 200 to 550 ms after the scroll), and at times a turn
+ * far from them (see NEAR_SHARE). `walkThread` scrolls
  * the conversation from its first message to its last, waits each time until ChatGPT has put the turns
  * there into the page, and hands every message to the caller once, while it is in the page. Then it
  * scrolls back to where the reader was.
@@ -110,6 +111,14 @@ const SAME_POSITION_PX = 1;
  * edges.
  */
 const COVERED_SHARE = 0.4;
+/**
+ * How far above and below the view, as a share of the visible height, a message in the page counts as
+ * at the walk's place; the walk judges where it is, and visits, by those alone. ChatGPT can hold a
+ * turn far from the view as well: it kept the last turn of a chat, at the bottom, in the page while
+ * the view was at the top, that turn's reply still coming (seen 2026-12). Judged by that turn, a move
+ * from the top went straight to the bottom, past every message between.
+ */
+const NEAR_SHARE = 1;
 
 /**
  * The nearest ancestor of `element` that scrolls vertically and has something to scroll, or null
@@ -226,8 +235,19 @@ async function settle(input: ThreadWalkInput, pass: Pass): Promise<void> {
   }
 }
 
+/** The messages in the page within NEAR_SHARE of a view above or below the view, in document order. */
+function nearMessages(input: ThreadWalkInput): Element[] {
+  const scroller = input.scroller;
+  const top = scroller.getBoundingClientRect().top;
+  const reach = scroller.clientHeight * NEAR_SHARE;
+  return input.messages().filter((message) => {
+    const rect = message.getBoundingClientRect();
+    return rect.bottom > top - reach && rect.top < top + scroller.clientHeight + reach;
+  });
+}
+
 function viewCovered(input: ThreadWalkInput): boolean {
-  const present = input.messages();
+  const present = nearMessages(input);
   const first = present[0];
   const last = present[present.length - 1];
   if (first === undefined || last === undefined) {
@@ -253,7 +273,7 @@ async function moreMessagesCame(input: ThreadWalkInput, pass: Pass, seen: Readon
     if (!(await input.nextFrame())) {
       throw new ThreadNotDrawnError();
     }
-    const unseen = input.messages().some((message) => {
+    const unseen = nearMessages(input).some((message) => {
       const id = input.idOf(message);
       return id !== null && !seen.has(id);
     });
@@ -297,7 +317,7 @@ async function walkDown(input: ThreadWalkInput, pass: Pass, progress: Progress):
   let lastGood = scroller.scrollTop;
   let stepsBack = 0;
   for (let move = 0; move < input.maxMoves; move++) {
-    const present = input.messages();
+    const present = nearMessages(input);
     const ids = present.map((message) => input.idOf(message));
     if (seenThisPass.size > 0 && !ids.some((id) => id !== null && seenThisPass.has(id))) {
       // The move went past messages this walk never saw: go back halfway and look again.
